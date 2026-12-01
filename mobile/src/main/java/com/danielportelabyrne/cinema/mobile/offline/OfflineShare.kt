@@ -14,7 +14,7 @@ import java.io.File
 import java.io.IOException
 
 class OfflineShareProvider : FileProvider() {
-    override fun getType(uri: Uri): String =
+    override fun getType(uri: Uri): String? =
         VideoContainer.entries.firstOrNull { it.extension == uri.getQueryParameter("container") }?.mimeType
             ?: super.getType(uri)
 }
