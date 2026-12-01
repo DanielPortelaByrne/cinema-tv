@@ -1,5 +1,9 @@
 package com.danielportelabyrne.cinema.mobile.ui
 
+import android.app.Activity
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -24,7 +28,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SettingsRemote
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,11 +44,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.danielportelabyrne.cinema.data.movies.ByteSize
 import com.danielportelabyrne.cinema.data.movies.Kind
@@ -53,6 +62,8 @@ import com.danielportelabyrne.cinema.data.update.AvailableUpdate
 import com.danielportelabyrne.cinema.mobile.Model
 import com.danielportelabyrne.cinema.mobile.Screen
 import com.danielportelabyrne.cinema.mobile.offline.DownloadText
+import com.danielportelabyrne.cinema.mobile.offline.OfflineCopy
+import com.danielportelabyrne.cinema.mobile.offline.OfflineShare
 import kotlinx.coroutines.delay
 
 @Composable
@@ -98,6 +109,69 @@ private fun Entry(icon: ImageVector, title: String, sub: String, onClick: () -> 
 
 @Composable
 fun OfflineScreen(model: Model) {
+    val context = LocalContext.current
+    var preparing by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf<Pair<OfflineCopy, OfflineShare>?>(null) }
+    var exportId by rememberSaveable { mutableStateOf<String?>(null) }
+    var exportToken by rememberSaveable { mutableStateOf<Long?>(null) }
+    fun export(work: () -> Unit) {
+        exporting = true
+        model.toast("Exporting to Downloads…")
+        model.bg(work) {
+            exporting = false
+            model.toast(if (it != null) "Exported to Downloads" else "Couldn't export the download")
+        }
+    }
+    val saveDocument = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val copy = exportId?.let(model.offline::find)?.takeIf { it.token == exportToken }
+        exportId = null
+        exportToken = null
+        if (result.resultCode == Activity.RESULT_OK) result.data?.data?.let { target ->
+            export { OfflineShare.exportToDocument(model.context, copy, target) }
+        }
+    }
+    sharing?.let { (copy, share) ->
+        AlertDialog(
+            onDismissRequest = { sharing = null },
+            containerColor = Color(0xFF241A13),
+            title = { Text("Share download", color = Palette.ivory) },
+            text = {
+                Column {
+                    Text(share.filename, color = Palette.ivoryMuted)
+                    val note = when {
+                        share.exceedsWhatsAppLimit -> "This file exceeds WhatsApp’s 2 GB document limit. You can still share it through other apps."
+                        !share.containerKnown -> "Cinema couldn’t identify the video format."
+                        else -> "To send the original through WhatsApp, export it and attach it as a document."
+                    }
+                    Text(note, Modifier.padding(top = 8.dp), color = Palette.ivoryMuted)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    sharing = null
+                    runCatching { context.startActivity(share.shareIntent(context)) }
+                        .onFailure { model.toast("Couldn't share the download") }
+                }) { Text("Share", color = Palette.butter) }
+            },
+            dismissButton = {
+                TextButton(enabled = !exporting, onClick = {
+                    sharing = null
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        export { share.exportToDownloads(model.context) }
+                    } else {
+                        exportId = copy.id
+                        exportToken = copy.token
+                        runCatching { saveDocument.launch(share.createDocumentIntent()) }.onFailure {
+                            exportId = null
+                            exportToken = null
+                            model.toast("Couldn't open Downloads")
+                        }
+                    }
+                }) { Text("Export to Downloads", color = Palette.butter) }
+            },
+        )
+    }
     Column(Modifier.fillMaxSize()) {
         TabHeader("On this phone", listOf("Offline"), RibbonShape.LOOP)
         val copies = model.offline.copies
@@ -135,7 +209,17 @@ fun OfflineScreen(model: Model) {
                             else -> c.sizeBytes?.let { Text(ByteSize.format(it), style = MaterialTheme.typography.bodySmall, color = Palette.ivoryMuted) }
                         }
                     }
-                    if (c.complete) Icon(Icons.Filled.PlayArrow, null, tint = Palette.butter)
+                    if (c.complete) {
+                        Icon(Icons.Filled.PlayArrow, null, tint = Palette.butter)
+                        IconButton(enabled = !preparing, onClick = {
+                            preparing = true
+                            model.bg({ OfflineShare.from(model.context, c) }) { share ->
+                                preparing = false
+                                if (share == null) model.toast("Couldn't open the download")
+                                else if (model.offline.wants(c.id, c.token)) sharing = c to share
+                            }
+                        }) { Icon(Icons.Filled.Share, "Share download", tint = Palette.ivoryMuted) }
+                    }
                     IconButton(onClick = { model.offline.remove(c.id) }) { Icon(Icons.Filled.Delete, "Delete from phone", tint = Palette.ivoryMuted) }
                 }
             }
