@@ -57,6 +57,14 @@
 
         <receiver android:name=".update.MobileUpdater$InstallResult" android:exported="false" />
 
+        <provider
+            android:name=".offline.OfflineShareProvider"
+            android:authorities="${applicationId}.offline"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/offline_share_paths" />
+        </provider>
+
         <service android:name=".offline.DownloadService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".request.ServerWatchJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
