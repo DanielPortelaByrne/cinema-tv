@@ -62,6 +62,14 @@ data class Acquisition(
     }
 }
 
+/** How one playback went on a headset: measured, not guessed. */
+data class CompatReport(val experienceId: String, val quality: String?, val decoder: String, val playedWell: Boolean,
+                        val droppedFrames: Int, val renderedFrames: Int, val note: String? = null) {
+    fun toJson(): String = JSONObject().put("experience_id", experienceId).put("quality", quality ?: JSONObject.NULL).put("decoder", decoder)
+        .put("ok", playedWell).put("dropped_frames", droppedFrames)
+        .put("note", listOfNotNull("$droppedFrames of $renderedFrames frames dropped", note).joinToString("; ")).toString()
+}
+
 /** What ffprobe found in a downloaded file. */
 data class MediaProbe(val codec: String?, val profile: String?, val width: Int?, val height: Int?, val fps: Double?, val bitrateKbps: Int?,
                       val durationSec: Int?, val container: String?, val audio: String?, val sizeBytes: Long?) {
@@ -162,6 +170,12 @@ class VrAcquisitionClient(baseUrl: String, private val token: String?, private v
      */
     fun remove(id: String, deleteFile: Boolean, confirmTitle: String?): Outcome<JSONObject> =
         call("DELETE", "/v1/acquisitions/${enc(id)}?delete_file=$deleteFile" + (confirmTitle?.let { "&confirm=" + enc(it) } ?: ""))
+
+    /** Asks for a smaller HEVC copy beside the original ([maxHeight] 1440, 2048 or 2880), made once at low priority. */
+    fun rendition(id: String, maxHeight: Int) = call("POST", "/v1/acquisitions/${enc(id)}/rendition", JSONObject().put("max_height", maxHeight).toString())
+
+    /** Tells the server how playback went on this headset, so the TV can say "played well on the Quest". */
+    fun reportCompat(report: CompatReport) = call("POST", "/v1/compat", report.toJson())
 
     private fun item(r: Outcome<JSONObject>): Outcome<Acquisition> = when (r) {
         is Outcome.Ok -> (r.value.optJSONObject("item") ?: r.value).let { if (it.has("id")) Outcome.Ok(Acquisition.fromJson(it)) else Outcome.Failed(r.value.optString("error").ifBlank { "No answer" }) }

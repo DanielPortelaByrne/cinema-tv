@@ -130,6 +130,8 @@ uniform int uProjection;
 uniform int uStereo;
 uniform int uEye;
 uniform float uHalfFov;
+// 1 when drawing into an sRGB framebuffer (the headset): decoded video is already sRGB-encoded, so undo it once here.
+uniform int uLinearize;
 in vec3 vDir;
 out vec4 outColor;
 const float PI = 3.14159265358979;
@@ -156,7 +158,9 @@ void main() {
     else if (uStereo == 2) uv.y = uv.y * 0.5 + float(uEye) * 0.5;
     // The decoder's transform expects a bottom-left origin.
     vec2 st = (uTexMatrix * vec4(uv.x, 1.0 - uv.y, 0.0, 1.0)).xy;
-    outColor = texture(uTex, st);
+    vec4 c = texture(uTex, st);
+    if (uLinearize == 1) c.rgb = pow(c.rgb, vec3(2.2));
+    outColor = c;
 }
 """
 
@@ -180,6 +184,7 @@ uniform mat4 uTexMatrix;
 uniform int uStereo;
 uniform int uEye;
 uniform float uAlpha;
+uniform int uLinearize;
 in vec2 vUv;
 out vec4 outColor;
 void main() {
@@ -188,6 +193,7 @@ void main() {
     else if (uStereo == 2) uv.y = uv.y * 0.5 + float(uEye) * 0.5;
     vec2 st = (uTexMatrix * vec4(uv.x, 1.0 - uv.y, 0.0, 1.0)).xy;
     vec4 c = texture(uTex, st);
+    if (uLinearize == 1) c.rgb = pow(c.rgb, vec3(2.2));
     outColor = vec4(c.rgb, c.a * uAlpha);
 }
 """

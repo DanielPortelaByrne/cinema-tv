@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Nothing is drawn by the window itself: the headset shows the OpenXR layers. -->
+    <style name="Theme.CinemaVr" parent="android:Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+    <color name="icon_ground">#FF6B1A10</color>
+</resources>
