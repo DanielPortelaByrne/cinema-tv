@@ -1,0 +1,16 @@
+# systemd user unit: ~/.config/systemd/user/vr-acquisition.service
+# The code lives in ~/.local/share/media-stack/vr-acquisition/ (copy vr_acquisition.py and torrent_clients.py there).
+[Unit]
+Description=Cinema VR acquisition service: keeps VR experiences in the Jellyfin VR library
+After=network-online.target jellyfin.service
+
+[Service]
+EnvironmentFile=%h/.config/vr-acquisition.env
+WorkingDirectory=%h/.local/share/media-stack/vr-acquisition
+ExecStart=/usr/bin/python3 -E -s %h/.local/share/media-stack/vr-acquisition/vr_acquisition.py
+Restart=on-failure
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=default.target
