@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+#
+# Fast local iteration on the Cinema desktop app (the Flatpak source in flatpak/).
+# Run it inside `nix develop .#desktop` (or #flatpak); it checks the tools it needs.
+#
+#   ./scripts/desktop-dev run         Build and run the app here, full screen, played through this machine's mpv
+#                                     (Mod+drag floats/resizes it; Escape from the home page asks to quit)
+#   ./scripts/desktop-dev build       Compile and run the desktop tests (the quick check)
+#   ./scripts/desktop-dev bundle      Build the Flatpak repo + build/flatpak/Cinema.flatpak bundle
+#                                     (flatpak-only changes go through Flatpak Builder's own cache)
+#   ./scripts/desktop-dev install     Install the built app into the local Flatpak repo as
+#                                     io.github.danielportelabyrne.Cinema.Dev, so `flatpak run` it
+#                                     inside the real sandbox. Needs the 25.08 runtime installed.
+#   ./scripts/desktop-dev self-test   The app's own check: mpv playback, seeking, SDL controllers
+#   ./scripts/desktop-dev logs        Tail the Dev install's config/log directory
+#
+# Options:
+#   --no-build   skip the Gradle step (bundle/install only repackage what is already built)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+APP_ID=io.github.danielportelabyrne.Cinema
+REPO_DIR=build/flatpak/repo
+STATE_DIR=build/flatpak/state
+BUNDLE=build/flatpak/Cinema.flatpak
+# AppStream's Glycin image loader wants a system repo; on Nix user-only installs, use that one.
+if [[ -z "${FLATPAK_SYSTEM_DIR:-}" && ! -d /var/lib/flatpak/repo && -d "$HOME/.local/share/flatpak/repo" ]]; then
+  export FLATPAK_SYSTEM_DIR="$HOME/.local/share/flatpak"
+fi
+
+die() { echo "desktop-dev: $*" >&2; exit 1; }
+
+# Flatpak Builder is a Flatpak itself, so it needs a working flatpak outside the sandbox.
+require_flatpak() {
+  command -v flatpak >/dev/null || die "flatpak not found; enter nix develop .#desktop first"
+  flatpak info org.flatpak.Builder >/dev/null 2>&1 ||
+    die "org.flatpak.Builder is not installed. Once:
+  flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+  flatpak install --user flathub org.flatpak.Builder org.freedesktop.Platform//25.08 \\
+    org.freedesktop.Sdk//25.08 org.freedesktop.Sdk.Extension.openjdk17//25.08"
+}
+
+gradle_step() {
+  # -Pcinema.desktopOnly=true keeps the Android modules out; -Pcinema.linux=true packs the Linux Skia build
+  # so the jars are the same ones the Flatpak ships.
+  ./gradlew "$@" -Pcinema.linux=true -Pcinema.desktopOnly=true --console=plain
+}
+
+do_build() {
+  gradle_step :desktop:test :desktop:linuxBundle
+}
+
+do_run() {
+  command -v java >/dev/null || die "java not found; enter nix develop .#desktop first"
+  command -v mpv >/dev/null || die "mpv not found; enter nix develop .#desktop first"
+  # A home of its own under the repo, so the setup (server sign-in, picks, cache) survives every run.
+  # CINEMA_HOME=... ./scripts/desktop-dev run points it somewhere else.
+  export CINEMA_HOME="${CINEMA_HOME:-$PWD/dev/config}"
+  mkdir -p "$CINEMA_HOME"
+  gradle_step :desktop:run
+}
+
+do_bundle() {
+  require_flatpak
+  [[ "${SKIP_BUILD:-}" == "1" ]] || do_build
+  mkdir -p build/flatpak
+  flatpak run org.flatpak.Builder --user --force-clean \
+    --repo="$REPO_DIR" --state-dir="$STATE_DIR" \
+    build/flatpak/app flatpak/"$APP_ID.yml"
+  flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
+    "$REPO_DIR" "$BUNDLE" "$APP_ID" master
+  echo "Created $BUNDLE"
+}
+
+do_install() {
+  require_flatpak
+  # The manifest copies desktop/build/linux; point it at the local repo instead of making a bundle.
+  [[ "${SKIP_BUILD:-}" == "1" ]] || gradle_step :desktop:linuxBundle
+  mkdir -p build/flatpak
+  flatpak run org.flatpak.Builder --user --force-clean \
+    --repo="$REPO_DIR" --state-dir="$STATE_DIR" --install-deps-from=flathub \
+    build/flatpak/app flatpak/"$APP_ID.yml"
+  # A repo built here has no summary signature, so tell Flatpak not to require one for it.
+  # (remote-add is a no-op when the remote exists, so fix the flags on every run.)
+  flatpak remote-add --user --if-not-exists --no-gpg-verify cinema-dev "$REPO_DIR"
+  flatpak remote-modify --user --no-gpg-verify cinema-dev
+  # Install straight from the local repo (no bundle round-trip); --reinstall picks up the new build.
+  flatpak install --user --noninteractive --assumeyes --reinstall cinema-dev "$APP_ID"
+  echo "Installed. Run it with:  flatpak run $APP_ID"
+  echo "Logs and settings live in ~/.var/app/$APP_ID/config/"
+}
+
+do_self_test() {
+  require_flatpak
+  # The FLATPAK_SYSTEM_DIR fallback above must be set for `flatpak run` to see the user repo too.
+  flatpak run "$APP_ID" --self-test
+}
+
+do_logs() {
+  local dir="$HOME/.var/app/$APP_ID/config"
+  [[ -d $dir ]] || die "no config directory yet at $dir; run the app first"
+  ls -la "$dir"
+  echo "--- watching $dir ---"
+  tail -F "$dir"/* 2>/dev/null || true
+}
+
+do_help() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
+
+cmd="${1:-run}"
+[[ $# -eq 0 || $# -eq 1 ]] || { do_help; exit 1; }
+case "$cmd" in
+  run) do_run ;;
+  build) do_build ;;
+  bundle) do_bundle ;;
+  install) do_install ;;
+  self-test) do_self_test ;;
+  logs) do_logs ;;
+  -h | --h | help) do_help ;;
+  *) die "unknown command '$cmd' (try ./scripts/desktop-dev help)" ;;
+esac

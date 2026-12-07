@@ -36,6 +36,24 @@ During playback, Cinema shows the player controls behind mpv. A pauses; D-pad le
 buttons control subtitles, audio and chapters. A keyboard works for text entry, and the on-screen keyboard
 works entirely with the controller.
 
+## Develop locally on Linux (NixOS-friendly)
+
+For iterating on the desktop app on a Linux machine, use the flake's `desktop` dev shell and the helper script:
+
+```bash
+nix develop .#desktop          # JDK 17, Gradle, mpv, Flatpak tooling
+./scripts/desktop-dev build    # compile + run the desktop tests (the quick check)
+./scripts/desktop-dev run          # run the app here, full screen, played through this machine's mpv
+./scripts/desktop-dev bundle   # Flatpak repo + build/flatpak/Cinema.flatpak (reuses Builder's cache)
+./scripts/desktop-dev install  # install into the local user Flatpak repo; flatpak run io.github.danielportelabyrne.Cinema
+./scripts/desktop-dev self-test  # the app's own mpv/SDL check inside the installed sandbox
+```
+
+`run` is the fast loop for UI work: Gradle's incremental compile takes seconds once warm, and mpv comes from
+the dev shell. `install` exercises the real Flatpak sandbox (same runtime and mpv the Deck gets); its
+`cinema-dev` remote is registered with `--no-gpg-verify` because a locally-built repo has no signed summary.
+Set `SKIP_BUILD=1` to repackage without recompiling (`SKIP_BUILD=1 ./scripts/desktop-dev bundle`).
+
 ## Build a bundle
 
 On an x86-64 Linux machine, install JDK 17, Flatpak, and these Flathub tools:
@@ -76,7 +94,7 @@ The self-test exercises mpv loading, playback position, seeking, shutdown, and S
 It uses generated media and needs no server. For a real playback test, pass a local media file or URL.
 
 `./gradlew :desktop:deckScreens` renders sample screens to `desktop/build/screens/`. For a window on a desktop,
-use `CINEMA_WINDOWED=1 ./gradlew :desktop:run`. Settings and cache live under
+use `./gradlew :desktop:run`. Settings and cache live under
 `~/.var/app/io.github.danielportelabyrne.Cinema/` in a Flatpak. Never include that folder when sharing a build.
 
 Letterboxd may require a browser check. Cinema tries a normal page request, then an isolated JavaFX browser

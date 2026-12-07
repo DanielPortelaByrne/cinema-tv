@@ -96,6 +96,14 @@ compose.desktop {
     }
 }
 
+// Keep the setup (sign-in, picks, cache) between `:desktop:run`s under the repo instead of the real home, so
+// setup is done once. CINEMA_HOME from the environment (scripts/desktop-dev, tests) still wins over this.
+plugins.withId("application") {
+    tasks.named<JavaExec>("run") {
+        environment("CINEMA_HOME", System.getenv("CINEMA_HOME") ?: layout.projectDirectory.dir("dev/config").asFile.path)
+    }
+}
+
 /** Renders the player chrome's states as PNGs in build/chrome-preview, to lay over the TV's own screenshots. */
 tasks.register<JavaExec>("chromePreview") {
     group = "verification"

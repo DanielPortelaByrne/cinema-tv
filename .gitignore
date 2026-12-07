@@ -48,3 +48,6 @@ result-*
 
 # Schedule pages fetched by scripts/schedules/build_dataset.py
 scripts/schedules/.cache/
+
+# Local dev app data (desktop-dev run home; holds a sign-in token)
+dev/

@@ -36,9 +36,38 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.cinema-tv ];
-          packages = [ pkgs.android-tools pkgs.gh pkgs.libglvnd ];
+          packages = [
+            pkgs.android-tools
+            pkgs.gh
+            pkgs.libglvnd
+          ];
           shellHook = ''
             export LD_LIBRARY_PATH="${pkgs.libglvnd}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          '';
+        };
+
+        # Fast local iteration on the desktop app: build and run it here with Gradle/Compose,
+        # or bundle it into a Flatpak with ./scripts/desktop-dev bundle.
+        # Same packages as the `flatpak` shell, plus the mpv the local `run` plays through.
+        desktop = pkgs.mkShell {
+          packages = with pkgs; [
+            jdk17
+            gradle
+            mpv
+            flatpak
+            appstream
+            rsync
+            patch
+            coreutils
+            gh
+            lua
+            libglvnd
+          ];
+
+          shellHook = ''
+            export JAVA_HOME="${pkgs.jdk17}"
+            export LD_LIBRARY_PATH="${pkgs.libglvnd}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            echo "Cinema desktop dev shell: ./gradlew :desktop:run | ./scripts/desktop-dev {build,run,bundle,install,self-test}"
           '';
         };
 
