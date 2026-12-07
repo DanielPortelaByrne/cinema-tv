@@ -16,14 +16,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlin.system.exitProcess
 
 /**
- * Cinema on a desktop. Full screen by default (the Steam Deck, a TV); CINEMA_WINDOWED=1 opens a 1280×800 window
- * instead, the Deck's own size, which is handy on a desktop.
+ * Cinema on a desktop. Always full screen and undecorated, the way the Deck and a TV run it: the app fills the
+ * screen and Escape (from the home page) asks to quit in place of a window's close button.
  */
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "--self-test") exitProcess(SelfTest.run(args.getOrNull(1)))
     if (args.firstOrNull() == "--update-test") exitProcess(com.danielportelabyrne.cinema.desktop.update.UpdateTest.run(install = "--install" in args))
     if (args.firstOrNull() == "--player-demo") exitProcess(PlayerDemo.run(args.getOrNull(1) ?: "av://lavfi:testsrc2=size=1280x720:rate=24:duration=3000"))
-    val windowed = System.getenv("CINEMA_WINDOWED") == "1"
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val model = CinemaModel(DesktopPlatform(), scope)
     val dispatcher = Dispatcher(model, FocusHub())
@@ -33,7 +32,7 @@ fun main(args: Array<String>) {
         model.onQuit = { pads.stop(); exitApplication() }
         model.pads = { pads.connected }
         val state = rememberWindowState(
-            placement = if (windowed) WindowPlacement.Floating else WindowPlacement.Fullscreen,
+            placement = WindowPlacement.Fullscreen,
             size = DpSize(1280.dp, 800.dp),
         )
         Window(
@@ -42,7 +41,7 @@ fun main(args: Array<String>) {
             title = "Cinema",
             // Window-level handling also receives the first key while a new page is acquiring focus.
             onPreviewKeyEvent = { dispatcher.key(it) },
-            undecorated = !windowed,
+            undecorated = true,
             icon = com.danielportelabyrne.cinema.desktop.ui.Icons.get("cinema_mark")?.let { androidx.compose.ui.graphics.vector.rememberVectorPainter(it) },
         ) {
             awtWindow = window

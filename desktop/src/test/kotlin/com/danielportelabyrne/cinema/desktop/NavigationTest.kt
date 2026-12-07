@@ -98,6 +98,20 @@ class NavigationTest {
         assertNotEquals(last, press(NavAction.DOWN))
     }
 
+    @Test(timeout = 120_000) fun backWithNothingToGoBackToAsksToQuit() {
+        frames(12)
+        assertFalse(edt { model.confirmQuit })
+        // The test's stack holds only Browse (Home is a page, not a route), which is how the app runs from start-up.
+        edt { dispatcher.handle(NavAction.BACK) }; frames()
+        assertTrue("Back with nothing to go back to should ask whether to quit", edt { model.confirmQuit })
+        // Escape again answers the question with "stay", rather than quitting behind the person's back.
+        edt { dispatcher.handle(NavAction.BACK) }; frames()
+        assertFalse("A second Back should leave the question standing", edt { model.confirmQuit })
+        // ...and a third asks again.
+        edt { dispatcher.handle(NavAction.BACK) }; frames()
+        assertTrue(edt { model.confirmQuit })
+    }
+
     @Test(timeout = 120_000) fun theMenuOpensWithLeftFromTheLeftEdgeAndClosesWithRight() {
         frames(12)
         assertFalse(railOpen)

@@ -118,6 +118,10 @@ class Dispatcher(private val model: CinemaModel, val hub: FocusHub) {
         if (model.streamLoading != null) { if (action == NavAction.BACK) model.back(); return }
         if (model.keyboard == null && model.sheet == null && !model.filmLink.menuOpen && model.filmLink.onKey(action)) return
         if (model.keyboard == null && model.sheet == null && !model.filmLink.menuOpen && screenKey(action)) return
+        // Escape from the home page asks whether to quit, the way closing a window would, instead of just
+        // re-showing the home page. On the Deck, B from Home still asks (the app was made to leave with it).
+        // While the question stands, Back answers it: Escape again stays (the dialog's own button).
+        if (action == NavAction.BACK && model.confirmQuit) { model.confirmQuit = false; return }
         when (action) {
             NavAction.UP -> move(FocusDirection.Up)
             NavAction.DOWN -> move(FocusDirection.Down)
