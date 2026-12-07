@@ -28,6 +28,11 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - name: NDK and CMake for Cinema VR
+        run: |
+          SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
       - uses: gradle/actions/setup-gradle@v4
       - name: Release signing key
         env:
@@ -41,7 +46,8 @@ jobs:
             "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > keystore.properties
       - name: Build the release APK
         # The run number is the build number: TVs compare it with their own to know a release is newer.
-        run: ./gradlew --no-daemon :app:assembleRelease :mobile:assembleRelease -Pcinema.versionCode=${{ github.run_number }}
+        # Cinema VR (the Meta Quest app) is signed with the same persistent key, so it can always update itself.
+        run: ./gradlew --no-daemon :app:assembleRelease :mobile:assembleRelease :vr:assembleRelease -Pcinema.versionCode=${{ github.run_number }}
       - uses: actions/upload-artifact@v4
         with:
           name: cinema-tv-release-apk
@@ -52,6 +58,12 @@ jobs:
         with:
           name: cinema-mobile-release-apk
           path: mobile/build/outputs/apk/release/mobile-release.apk
+          retention-days: 7
+      # Cinema VR for Meta Quest: its own asset too; only the headset's updater takes it.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cinema-vr-release-apk
+          path: vr/build/outputs/apk/release/vr-release.apk
           retention-days: 7
 
   # Each build pushed to main becomes a GitHub release (build-<n>), which Cinema finds and offers to install itself.
@@ -70,6 +82,10 @@ jobs:
         with:
           name: cinema-mobile-release-apk
           path: artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          name: cinema-vr-release-apk
+          path: artifacts
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,7 +94,12 @@ jobs:
           mv artifacts/app-release.apk cinema-tv.apk
           echo "${MESSAGE:-Build ${{ github.run_number }}}" | grep -v '^Co-Authored-By:' > notes.md
           mv artifacts/mobile-release.apk cinema-mobile.apk
-          gh release create "build-${{ github.run_number }}" cinema-tv.apk cinema-mobile.apk --repo "${{ github.repository }}" \
+          mv artifacts/vr-release.apk cinema-vr.apk
+          # The fixed names are what the apps' updaters look for; the versioned copies are for people installing by hand.
+          v="1.${{ github.run_number }}"
+          cp cinema-tv.apk "cinema-tv-v$v.apk"; cp cinema-mobile.apk "cinema-mobile-v$v.apk"; cp cinema-vr.apk "cinema-vr-v$v.apk"
+          gh release create "build-${{ github.run_number }}" cinema-tv.apk cinema-mobile.apk cinema-vr.apk \
+            "cinema-tv-v$v.apk" "cinema-mobile-v$v.apk" "cinema-vr-v$v.apk" --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" --title "Cinema build ${{ github.run_number }}" --notes-file notes.md --latest
 
   # The Steam Deck's Flatpak, with the same build number, attached to the same release: Cinema for Linux finds it there

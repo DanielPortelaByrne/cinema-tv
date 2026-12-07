@@ -51,3 +51,4 @@ scripts/schedules/.cache/
 
 # Native build state (CMake/ninja)
 .cxx/
+.kotlin/

@@ -268,6 +268,9 @@ class MoviesPanel(
         object Music : Dest()
         class MusicAlbum(val id: String) : Dest()
         class MusicArtist(val id: String, val name: String) : Dest()
+        object Experiences : Dest()
+        object ExperienceSearch : Dest()
+        class ExperienceDetail(val experience: com.danielportelabyrne.cinema.data.vr.Experience) : Dest()
         /** Not a page: the rail's gear opens Settings over Cinema. */
         object Settings : Dest()
         /** Not a page: the rail's person item goes back to "Who's watching?". */
@@ -279,6 +282,7 @@ class MoviesPanel(
         is Dest.OnService, is Dest.OnChannel, is Dest.InGenre, Dest.ServiceManage, Dest.ServiceSearch -> Dest.Home
         is Dest.LbPerson, is Dest.LbListPage, Dest.LbSearch, Dest.LbFollow -> Dest.Letterboxd
         is Dest.MusicAlbum, is Dest.MusicArtist -> Dest.Music
+        Dest.ExperienceSearch, is Dest.ExperienceDetail -> Dest.Experiences
         Dest.Watchlist -> Dest.Library
         Dest.Playlists, is Dest.Playlist -> Dest.Home
         else -> d
@@ -949,6 +953,7 @@ class MoviesPanel(
             "letterboxd" -> Dest.Letterboxd; "lb-search" -> Dest.LbSearch; "lb-follow" -> Dest.LbFollow
             "services" -> Dest.ServiceManage; "service-search" -> Dest.ServiceSearch
             "music" -> Dest.Music
+            "experiences" -> if (integrationOn(Integration.VR_EXPERIENCES)) Dest.Experiences else Dest.Home
             "playlists" -> Dest.Playlists
             else -> when {
                 name.startsWith("music-album:") -> Dest.MusicAlbum(name.removePrefix("music-album:"))
@@ -1036,6 +1041,7 @@ class MoviesPanel(
             Triple("Documentaries", R.drawable.ic_cin_doc, Dest.Docs),
             Triple("Letterboxd", R.drawable.ic_cin_lb, Dest.Letterboxd),
             Triple("Music", R.drawable.ic_cin_music, Dest.Music),
+            Triple("Experiences", R.drawable.ic_cin_vr, Dest.Experiences),
             Triple("My library", R.drawable.ic_cin_lib, Dest.Library),
             Triple("History", R.drawable.ic_cin_history, Dest.History),
             Triple("Downloads", R.drawable.ic_cin_dl, Dest.Downloads)
@@ -1070,6 +1076,7 @@ class MoviesPanel(
     private fun integrationOf(dest: Dest): Integration? = when (dest) {
         Dest.Letterboxd -> Integration.LETTERBOXD
         Dest.Music -> Integration.MUSIC
+        Dest.Experiences -> Integration.VR_EXPERIENCES
         else -> null
     }
 
@@ -1563,6 +1570,9 @@ class MoviesPanel(
             Dest.Music -> buildMusic(gen)
             is Dest.MusicAlbum -> buildMusicAlbum(d.id, gen)
             is Dest.MusicArtist -> buildMusicArtist(d.id, d.name, gen)
+            Dest.Experiences -> buildExperiences(gen)
+            Dest.ExperienceSearch -> buildExperienceSearch(gen)
+            is Dest.ExperienceDetail -> buildExperienceDetail(d.experience, gen)
             Dest.Settings, Dest.Person -> Unit
         }
         syncRailAway(immediate = true)
@@ -1581,6 +1591,7 @@ class MoviesPanel(
         Dest.Settings, Dest.Person -> AmbientBackground.SETTINGS
         Dest.Letterboxd, Dest.LbSearch, Dest.LbFollow, is Dest.LbPerson, is Dest.LbListPage -> AmbientBackground.LETTERBOXD
         Dest.Music, is Dest.MusicAlbum, is Dest.MusicArtist -> AmbientBackground.MUSIC
+        Dest.Experiences, Dest.ExperienceSearch, is Dest.ExperienceDetail -> AmbientBackground.MUSIC
         // A service's page takes the service's own colour; a genre's, the colour of its tile.
         is Dest.OnService -> AmbientBackground.from(ServiceCard.coloursFor(d.service.code).first)
         is Dest.OnChannel -> AmbientBackground.from(ServiceCard.coloursFor("channel-" + d.channel.id).first)
@@ -7722,6 +7733,329 @@ class MoviesPanel(
         card.onFocus = { lit -> if (lit) reveal(card) }
         card.setOnClickListener { go(dest, remember = true) }
         return card
+    }
+
+    // --- VR Experiences ------------------------------------------------------------------------------
+    // Only built while the VR Experiences integration is on: with it off the rail item is hidden and none of this runs,
+    // so no provider or download service is ever asked anything.
+
+    private val vrSettings by lazy { com.danielportelabyrne.cinema.data.vr.VrSettings(AndroidPlatform(activity)) }
+    private fun vrLocal() = com.danielportelabyrne.cinema.data.vr.VrLocalState(AndroidPlatform(activity), jellyfin.ownerScope.ifBlank { "local" })
+    /** Formats the download service recorded for library copies, by Jellyfin item id. */
+    @Volatile private var vrLibraryFormats: Map<String, com.danielportelabyrne.cinema.data.vr.VideoFormat> = emptyMap()
+    private fun vrProviders(): List<com.danielportelabyrne.cinema.data.vr.VrProvider> =
+        if (!integrationOn(Integration.VR_EXPERIENCES)) emptyList()
+        else vrSettings.providers(if (jellyfin.isConnected) jellyfin.vrGateway() else null, formatOf = { vrLibraryFormats[it] }).filter { vrSettings.providerOn(it.id) }
+    private val vrCatalog by lazy {
+        com.danielportelabyrne.cinema.data.vr.VrCatalog(providers = ::vrProviders, local = { vrLocal() },
+            compatible = { com.danielportelabyrne.cinema.data.vr.QuestCompatibility.likely(it) })
+    }
+    private val tvDecoders get() = com.danielportelabyrne.cinema.ui.vr.TvDecoders.video.ifEmpty { com.danielportelabyrne.cinema.data.vr.QuestCompatibility.QUEST2_REFERENCE }
+    /** The last search's filters, kept while moving between the search and a detail page. */
+    private var vrFilters = com.danielportelabyrne.cinema.data.vr.VrFilters()
+    private var vrQuery = ""
+
+    /** Runs [work] off the main thread and [then] with its result if the page is still the one that asked. */
+    private fun <T> vrLoad(gen: Int, work: () -> T, then: (T) -> Unit) {
+        try { shelfPool.execute { val r = work(); ui.post { if (gen == generation) then(r) } } }
+        catch (_: java.util.concurrent.RejectedExecutionException) { }
+    }
+
+    private fun vrDownloads(): List<com.danielportelabyrne.cinema.data.vr.Acquisition> {
+        val client = vrSettings.acquisitionClient() ?: return emptyList()
+        return when (val r = client.list()) {
+            is com.danielportelabyrne.cinema.data.vr.VrAcquisitionClient.Outcome.Ok -> r.value.also { list ->
+                vrLibraryFormats = list.mapNotNull { a -> a.jellyfinItemId?.let { id -> a.format?.let { id to it } } }.toMap()
+            }
+            is com.danielportelabyrne.cinema.data.vr.VrAcquisitionClient.Outcome.Failed -> emptyList()
+        }
+    }
+
+    /** The Experiences page: a featured experience, then shelves of real provider data, library and favourites. */
+    private fun buildExperiences(gen: Int) {
+        val head = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(pageStart, 0, pageEnd, 0) }
+        head.addView(musicHeader(listOf("Experiences", "180° · 360° · 3D"), "Step inside"))
+        val search = CinemaButton(activity, CinemaButton.Kind.GLASS, "Search experiences", R.drawable.ic_cin_search, small = true).apply { setOnClickListener { go(Dest.ExperienceSearch, remember = true) } }
+        head.addView(musicButtons(search), LinearLayout.LayoutParams(-2, -2).apply { topMargin = Cinema.px(activity, 30) })
+        content.addView(head, LinearLayout.LayoutParams(-1, -2))
+        musicFocus(search)
+        val wait = loading("Asking your VR providers…").apply { setPadding(pageStart, Cinema.px(activity, 40), 0, 0) }
+        content.addView(wait)
+        vrLoad(gen, { val d = vrDownloads(); vrCatalog.home(d) }) { home ->
+            content.removeView(wait)
+            if (vrProviders().isEmpty()) {
+                content.addView(note("No VR providers are on. Add one in Settings › Integrations › VR Experiences.").apply { setPadding(pageStart, Cinema.px(activity, 40), pageEnd, 0) })
+                return@vrLoad
+            }
+            home.featured?.let { f -> vrFeatured(f, home.featuredFrom, gen) }
+            if (home.failures.isNotEmpty()) content.addView(note("Couldn't reach ${home.failures.joinToString()} just now; showing the rest.").apply { setPadding(pageStart, Cinema.px(activity, 20), pageEnd, 0) })
+            if (home.shelves.isEmpty()) content.addView(note("Nothing to show yet. Your providers returned no experiences.").apply { setPadding(pageStart, Cinema.px(activity, 40), pageEnd, 0) })
+            home.shelves.forEach { s -> vrRow(s.title, s.caption, s.items, gen) }
+            page.post { if (gen == generation) fillNear() }
+        }
+    }
+
+    /** The featured experience: its picture, what it is, and a way in. */
+    private fun vrFeatured(e: com.danielportelabyrne.cinema.data.vr.Experience, from: String?, gen: Int) {
+        val box = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(pageStart, Cinema.px(activity, 40), pageEnd, 0) }
+        val art = ImageView(activity).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(Cinema.alpha(Cinema.CREAM, 0.06f)); clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() { override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, Cinema.pxf(activity, 22)) } }
+        }
+        box.addView(art, LinearLayout.LayoutParams(Cinema.px(activity, 720), Cinema.px(activity, 405)))
+        (e.backdropUrl ?: e.artworkUrl)?.let { u -> images.load(u, maxWidth = Cinema.px(activity, 720), tag = pageTag) { b -> if (gen == generation) art.setImageBitmap(b) } }
+        val side = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        side.addView(Cinema.eyebrow(activity, listOfNotNull("Featured", from)))
+        side.addView(Cinema.text(activity, e.title, 52, Cinema.CREAM, serif = true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = Cinema.px(activity, 14) })
+        side.addView(Cinema.text(activity, vrFacts(e), 22, Cinema.MUTED).apply { maxLines = 2 }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = Cinema.px(activity, 10) })
+        e.description?.let { side.addView(Cinema.text(activity, it, 22, Cinema.DIM).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = Cinema.px(activity, 14) }) }
+        val open = CinemaButton(activity, CinemaButton.Kind.TERRA, "More", R.drawable.ic_cin_info, small = true).apply { setOnClickListener { go(Dest.ExperienceDetail(e), remember = true) } }
+        side.addView(musicButtons(open), LinearLayout.LayoutParams(-2, -2).apply { topMargin = Cinema.px(activity, 24) })
+        box.addView(side, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = Cinema.px(activity, 48) })
+        content.addView(box, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    /** "180° 3D · 12 min · 8K · DeoVR". */
+    private fun vrFacts(e: com.danielportelabyrne.cinema.data.vr.Experience): String = listOfNotNull(
+        e.format?.label,
+        com.danielportelabyrne.cinema.data.vr.VrActions.duration(e.durationSec),
+        e.best?.resolutionLabel,
+        e.maxFps?.let { "${it.toInt()} fps" },
+        if (e.inLibrary) "In your library" else null
+    ).joinToString(" · ")
+
+    /** A row of experience cards, 16:9 thumbnails. */
+    private fun vrRow(heading: String, caption: String?, items: List<com.danielportelabyrne.cinema.data.vr.Experience>, gen: Int, into: LinearLayout = content) {
+        if (items.isEmpty()) return
+        val row = row(heading, caption, into)
+        row.setCount(items.size)
+        val tag = pageTag
+        items.forEachIndexed { i, e ->
+            val card = PosterCard(activity, 420, 236)
+            card.title?.text = e.title
+            card.subline?.text = vrFacts(e)
+            card.placeholder(e.title)
+            if (e.inLibrary) card.badge()
+            card.onFocus = { lit -> if (lit) reveal(card) }
+            card.setOnClickListener { go(Dest.ExperienceDetail(e), remember = true) }
+            row.inner.addView(card, cardParams(i))
+            val load: () -> Unit = { (e.artworkUrl ?: e.backdropUrl)?.let { u -> images.loadShadedPoster(u, emptyMap(), Cinema.px(activity, 420), tag) { b -> if (gen == generation) card.setShadedPoster(b) } } }
+            if (i < EAGER_POSTERS) load() else row.deferred += card to load
+        }
+        row.scroller.post { if (gen == generation) row.loadNear() }
+    }
+
+    /** Search across every provider, with the filters as pills beside the keyboard. */
+    private fun buildExperienceSearch(gen: Int) {
+        val lead = Cinema.icon(activity, R.drawable.ic_cin_search, Cinema.SAFFRON)
+        val kb = keyboardSearchPage(lead, "Search VR experiences", "vr-search", "Search experiences")
+        val side = kb.side; val below = kb.below
+        fun filterPills() {
+            side.addView(Cinema.text(activity, "Filters", 17, Cinema.DIM, weight = 600, tracking = 0.24f, caps = true))
+            val f = vrFilters
+            val choices: List<Pair<String, () -> Unit>> = listOf(
+                ("Category: " + (f.category?.label ?: "any")) to {
+                    val all = listOf<com.danielportelabyrne.cinema.data.vr.ExperienceCategory?>(null) + com.danielportelabyrne.cinema.data.vr.ExperienceCategory.entries
+                    vrFilters = f.copy(category = all[(all.indexOf(f.category) + 1) % all.size])
+                },
+                ("Format: " + (f.projection?.label ?: "any")) to {
+                    val all = listOf<com.danielportelabyrne.cinema.data.vr.Projection?>(null) + com.danielportelabyrne.cinema.data.vr.Projection.entries
+                    vrFilters = f.copy(projection = all[(all.indexOf(f.projection) + 1) % all.size])
+                },
+                ("3D: " + when (f.stereo) { true -> "yes"; false -> "no"; null -> "any" }) to { vrFilters = f.copy(stereo = when (f.stereo) { null -> true; true -> false; false -> null }) },
+                ("Length: " + when (f.maxDurationSec) { 600 -> "under 10 min"; 1800 -> "under 30 min"; null -> if (f.minDurationSec == 1800) "30 min or more" else "any"; else -> "any" }) to {
+                    vrFilters = when {
+                        f.maxDurationSec == null && f.minDurationSec == null -> f.copy(maxDurationSec = 600)
+                        f.maxDurationSec == 600 -> f.copy(maxDurationSec = 1800)
+                        f.maxDurationSec == 1800 -> f.copy(maxDurationSec = null, minDurationSec = 1800)
+                        else -> f.copy(maxDurationSec = null, minDurationSec = null)
+                    }
+                },
+                ("Resolution: " + when (f.minWidth) { 3840 -> "4K+"; 5760 -> "6K+"; 7680 -> "8K"; else -> "any" }) to {
+                    vrFilters = f.copy(minWidth = when (f.minWidth) { null -> 3840; 3840 -> 5760; 5760 -> 7680; else -> null })
+                },
+                ("Frame rate: " + (f.minFps?.let { "${it.toInt()}+ fps" } ?: "any")) to { vrFilters = f.copy(minFps = if (f.minFps == null) 50.0 else null) },
+                ("Free only: " + if (f.free == true) "yes" else "no") to { vrFilters = f.copy(free = if (f.free == true) null else true) },
+                ("Streams: " + if (f.streamable == true) "yes" else "any") to { vrFilters = f.copy(streamable = if (f.streamable == true) null else true) },
+                ("Can keep: " + if (f.downloadable == true) "yes" else "any") to { vrFilters = f.copy(downloadable = if (f.downloadable == true) null else true) },
+                ("In my library: " + when (f.inLibrary) { true -> "yes"; false -> "no"; null -> "any" }) to { vrFilters = f.copy(inLibrary = when (f.inLibrary) { null -> true; true -> false; false -> null }) },
+                ("Plays on Quest: " + if (f.questCompatible == true) "yes" else "any") to { vrFilters = f.copy(questCompatible = if (f.questCompatible == true) null else true) },
+                ("Provider: " + (f.providerId?.let { id -> vrProviders().firstOrNull { it.id == id }?.name ?: id } ?: "any")) to {
+                    val ids = listOf<String?>(null) + vrProviders().map { it.id }
+                    vrFilters = f.copy(providerId = ids[(ids.indexOf(f.providerId) + 1) % ids.size])
+                }
+            )
+            val grid = android.widget.GridLayout(activity).apply { columnCount = 2 }
+            choices.forEach { (label, change) ->
+                grid.addView(pill(label, accent = false).apply { setOnClickListener { change(); kb.run(kb.typed.trim().ifEmpty { "*" }) } },
+                    android.widget.GridLayout.LayoutParams().apply { width = Cinema.px(activity, 286); height = Cinema.px(activity, 54); setMargins(0, Cinema.px(activity, 12), Cinema.px(activity, 12), 0) })
+            }
+            side.addView(grid)
+            if (vrFilters.active) side.addView(pill("Clear filters", accent = true).apply { setOnClickListener { vrFilters = com.danielportelabyrne.cinema.data.vr.VrFilters(); kb.run(kb.typed.trim().ifEmpty { "*" }) } },
+                LinearLayout.LayoutParams(-2, Cinema.px(activity, 54)).apply { topMargin = Cinema.px(activity, 16) })
+        }
+        fun showResults(q: String, offset: Int, shown: List<com.danielportelabyrne.cinema.data.vr.Experience>) {
+            val query = if (q == "*") "" else q
+            vrQuery = query
+            if (offset == 0) { kb.clear(); filterPills(); below.addView(loading(if (query.isEmpty()) "Looking…" else "Searching for “$query”…").apply { setPadding(pageStart, 0, 0, 0) }) }
+            vrLoad(gen, { vrCatalog.search(query, vrFilters, offset, 40) }) { r ->
+                if (offset == 0) below.removeAllViews()
+                val all = shown + r.items
+                if (r.failures.isNotEmpty()) below.addView(note("Couldn't reach ${r.failures.joinToString()}").apply { setPadding(pageStart, 0, pageEnd, 0) })
+                if (all.isEmpty()) { below.addView(note(if (vrFilters.active) "Nothing matches. Try fewer filters." else "Nothing found").apply { setPadding(pageStart, 0, pageEnd, 0) }); return@vrLoad }
+                below.removeAllViews()
+                vrRow(if (query.isEmpty()) "Matching experiences" else "Results for “$query”", "${all.size} of ${r.total}", all, gen, into = below)
+                if (all.size < r.total) below.addView(pill("Load more", accent = false).apply { setOnClickListener { showResults(q, all.size, all) } },
+                    LinearLayout.LayoutParams(-2, Cinema.px(activity, 54)).apply { marginStart = pageStart; topMargin = Cinema.px(activity, 12) })
+            }
+        }
+        kb.onQuery = { q -> showResults(q, 0, emptyList()) }
+        kb.onIdle = { if (vrFilters.active) showResults("*", 0, emptyList()) else { kb.clear(); filterPills() } }
+        if (vrQuery.isNotEmpty()) kb.search(vrQuery) else kb.start()
+    }
+
+    /** One experience: what its provider says, and only the actions it supports. Library and provider are separate actions. */
+    private fun buildExperienceDetail(start: com.danielportelabyrne.cinema.data.vr.Experience, gen: Int) {
+        val holder = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(pageStart, 0, pageEnd, 0) }
+        content.addView(holder, LinearLayout.LayoutParams(-1, -2))
+        val local = vrLocal()
+        fun draw(e: com.danielportelabyrne.cinema.data.vr.Experience, related: List<com.danielportelabyrne.cinema.data.vr.Experience>, downloads: List<com.danielportelabyrne.cinema.data.vr.Acquisition>) {
+            holder.removeAllViews()
+            while (content.childCount > 1) content.removeViewAt(1)
+            val provider = vrProviders().firstOrNull { it.id == e.providerId }
+            val download = com.danielportelabyrne.cinema.data.vr.VrActions.downloadOf(e, downloads)
+            val libraryId = e.jellyfinItemId ?: download?.jellyfinItemId?.takeIf { download.status == com.danielportelabyrne.cinema.data.vr.AcquisitionStatus.AVAILABLE }
+            val top = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            val art = ImageView(activity).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(Cinema.alpha(Cinema.CREAM, 0.06f)); clipToOutline = true
+                outlineProvider = object : ViewOutlineProvider() { override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, Cinema.pxf(activity, 22)) } }
+            }
+            top.addView(art, LinearLayout.LayoutParams(Cinema.px(activity, 640), Cinema.px(activity, 360)))
+            (e.backdropUrl ?: e.artworkUrl)?.let { u -> images.load(u, maxWidth = Cinema.px(activity, 640), tag = pageTag) { b -> if (gen == generation) art.setImageBitmap(b) } }
+            val side = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            side.addView(Cinema.eyebrow(activity, listOfNotNull("Experience", provider?.name ?: e.providerId, e.creator, e.published)))
+            side.addView(Cinema.text(activity, e.title, 56, Cinema.CREAM, serif = true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = Cinema.px(activity, 14) })
+            side.addView(Cinema.text(activity, vrFacts(e), 22, Cinema.MUTED), LinearLayout.LayoutParams(-2, -2).apply { topMargin = Cinema.px(activity, 10) })
+            listOfNotNull(
+                e.format?.let { "Format: ${it.label} (from ${it.source.name.lowercase()})" } ?: "Format: not stated",
+                e.audio?.let { "Audio: $it" },
+                e.access.takeIf { it.name != "UNKNOWN" }?.let { "Access: ${it.label}" },
+                e.cameraMotion?.let { "Camera: $it" }, e.comfort?.let { "Comfort: $it" },
+                when (com.danielportelabyrne.cinema.data.vr.QuestCompatibility.likely(e)) { true -> "Plays on Quest 2"; false -> "Too demanding for Quest 2 as it is"; null -> null },
+                e.categories.takeIf { it.isNotEmpty() }?.joinToString { it.label },
+                e.sourcePage?.let { "Source: ${it.substringAfter("://").substringBefore('/')}" }
+            ).forEach { side.addView(Cinema.text(activity, it, 20, Cinema.DIM).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = Cinema.px(activity, 4) }) }
+            top.addView(side, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = Cinema.px(activity, 48) })
+            holder.addView(top)
+
+            val buttons = ArrayList<CinemaButton>()
+            if (libraryId != null) buttons += CinemaButton(activity, CinemaButton.Kind.TERRA, "Preview from your library", R.drawable.ic_cin_play, small = true).apply {
+                setOnClickListener { vrPlayLibrary(e, libraryId, gen) } }
+            if (e.streamable && provider != null && e.providerId != "jellyfin") buttons += CinemaButton(activity, if (libraryId == null) CinemaButton.Kind.TERRA else CinemaButton.Kind.GLASS,
+                "Stream from ${provider.name}", if (libraryId == null) R.drawable.ic_cin_play else null, small = true).apply {
+                setOnClickListener {
+                    CinemaToast.show(activity, "Asking ${provider.name}…", Toast.LENGTH_SHORT)
+                    vrLoad(gen, { com.danielportelabyrne.cinema.data.vr.VrActions.streamFromProvider(e, provider, vrSettings.quality, tvDecoders) }) { (media, why) ->
+                        if (media == null) CinemaToast.show(activity, why ?: "Can't stream it", Toast.LENGTH_LONG)
+                        else vrPreview(e, media.url, media.headers, media.format)
+                    }
+                }
+            }
+            if (e.hasPreview && provider != null) buttons += CinemaButton(activity, CinemaButton.Kind.GLASS, "Trailer", null, small = true).apply {
+                setOnClickListener {
+                    vrLoad(gen, { com.danielportelabyrne.cinema.data.vr.VrActions.preview(e, provider) }) { media ->
+                        if (media == null) CinemaToast.show(activity, "The preview isn't available", Toast.LENGTH_SHORT) else vrPreview(e, media.url, media.headers, media.format)
+                    }
+                }
+            }
+            if (libraryId == null && download == null && e.providerId != "jellyfin") {
+                val why = com.danielportelabyrne.cinema.data.vr.VrActions.cannotRequest(e, provider, vrSettings.acquisitionClient())
+                if (why == null) buttons += CinemaButton(activity, CinemaButton.Kind.GLASS, "Keep on my server", R.drawable.ic_cin_dl, small = true).apply {
+                    setOnClickListener {
+                        vrLoad(gen, { com.danielportelabyrne.cinema.data.vr.VrActions.requestCopy(e, provider, vrSettings.acquisitionClient(), vrSettings.quality) }) { r ->
+                            CinemaToast.show(activity, when (r) {
+                                is com.danielportelabyrne.cinema.data.vr.VrAcquisitionClient.Outcome.Ok -> if (r.value.status.terminal) "Already ${r.value.status.label.lowercase()}" else "Queued on your server"
+                                is com.danielportelabyrne.cinema.data.vr.VrAcquisitionClient.Outcome.Failed -> r.reason
+                            }, Toast.LENGTH_LONG)
+                            vrRefreshDetail(e, gen, ::draw)
+                        }
+                    }
+                }
+                else holder.addView(note("Keeping a copy: $why"))
+            }
+            val fav = local.isFavourite(e.id)
+            buttons += CinemaButton(activity, CinemaButton.Kind.GLASS, if (fav) "Favourite" else "Add to favourites", if (fav) R.drawable.ic_cin_star else R.drawable.ic_cin_star_outline, small = true).apply {
+                setOnClickListener { local.toggleFavourite(e); draw(e, related, downloads); musicFocus(this) }
+            }
+            holder.addView(musicButtons(*buttons.toTypedArray()), LinearLayout.LayoutParams(-2, -2).apply { topMargin = Cinema.px(activity, 36) })
+            buttons.firstOrNull()?.let { musicFocus(it) }
+            holder.addView(note("Previews here show one eye, or a window you turn with the remote. Full immersive playback is in Cinema VR on a Meta Quest."))
+
+            download?.takeIf { it.status != com.danielportelabyrne.cinema.data.vr.AcquisitionStatus.AVAILABLE }?.let { d ->
+                holder.addView(Cinema.text(activity, "On your server: ${d.status.label}", 28, Cinema.CREAM, serif = true), LinearLayout.LayoutParams(-2, -2).apply { topMargin = Cinema.px(activity, 30) })
+                if (d.status.active || d.status == com.danielportelabyrne.cinema.data.vr.AcquisitionStatus.PAUSED)
+                    holder.addView(Cinema.text(activity, com.danielportelabyrne.cinema.data.vr.VrActions.progressLine(d), 22, Cinema.MUTED))
+                d.error?.let { holder.addView(Cinema.text(activity, it, 22, Cinema.TERRA)) }
+                val client = vrSettings.acquisitionClient()
+                val actions = ArrayList<CinemaButton>()
+                fun act(label: String, work: (com.danielportelabyrne.cinema.data.vr.VrAcquisitionClient) -> Any?) {
+                    actions += CinemaButton(activity, CinemaButton.Kind.GLASS, label, null, small = true).apply {
+                        setOnClickListener { client?.let { c -> vrLoad(gen, { work(c) }) { vrRefreshDetail(e, gen, ::draw) } } }
+                    }
+                }
+                if (d.canPause && d.status == com.danielportelabyrne.cinema.data.vr.AcquisitionStatus.DOWNLOADING) act("Pause") { it.pause(d.id) }
+                if (d.status == com.danielportelabyrne.cinema.data.vr.AcquisitionStatus.PAUSED) act("Resume") { it.resume(d.id) }
+                if (d.status.retryable) act("Retry") { c ->
+                    // A link that expired is fetched afresh from the provider and handed straight to the server.
+                    val fresh = provider?.let { p -> p.resolve(e, com.danielportelabyrne.cinema.data.vr.ResolveKind.DOWNLOAD, null)?.url }
+                    c.retry(d.id, fresh)
+                }
+                if (!d.status.terminal) act("Cancel") { it.cancel(d.id) }
+                if (actions.isNotEmpty()) holder.addView(musicButtons(*actions.toTypedArray()), LinearLayout.LayoutParams(-2, -2).apply { topMargin = Cinema.px(activity, 16) })
+                if (d.status.active) ui.postDelayed({ if (gen == generation && !detailOpen) vrRefreshDetail(e, gen, ::draw) }, 4_000)
+            }
+            e.description?.let { holder.addView(Cinema.text(activity, it, 24, Cinema.MUTED).apply { maxLines = 8; ellipsize = TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Cinema.px(activity, 30) }) }
+            if (e.variants.isNotEmpty()) holder.addView(Cinema.text(activity, "Versions: " + e.variants.joinToString("  ·  ") { v ->
+                listOfNotNull(v.label, v.resolutionLabel, v.codec?.uppercase(), v.sizeBytes?.let { com.danielportelabyrne.cinema.data.vr.VrActions.size(it) }).distinct().joinToString(" ") }, 20, Cinema.DIM).apply { maxLines = 3 },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = Cinema.px(activity, 16) })
+            if (e.tags.isNotEmpty()) holder.addView(Cinema.text(activity, e.tags.joinToString("  ·  "), 18, Cinema.DIM).apply { maxLines = 2 }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Cinema.px(activity, 12) })
+            vrRow("More like this", null, related, gen)
+            page.post { if (gen == generation) fillNear() }
+        }
+        draw(start, emptyList(), emptyList())
+        vrRefreshDetail(start, gen, ::draw)
+    }
+
+    private fun vrRefreshDetail(e: com.danielportelabyrne.cinema.data.vr.Experience, gen: Int,
+                                draw: (com.danielportelabyrne.cinema.data.vr.Experience, List<com.danielportelabyrne.cinema.data.vr.Experience>, List<com.danielportelabyrne.cinema.data.vr.Acquisition>) -> Unit) {
+        vrLoad(gen, {
+            val full = vrCatalog.details(e)
+            Triple(full, vrCatalog.related(full, vrCatalog.everything().first), vrDownloads())
+        }) { (full, related, downloads) -> draw(full, related, downloads) }
+    }
+
+    /** The library copy, as Jellyfin would send it to this TV: Direct Play first, then a remux; never an 8K decode. */
+    private fun vrPlayLibrary(e: com.danielportelabyrne.cinema.data.vr.Experience, itemId: String, gen: Int) {
+        val gateway = jellyfin.vrGateway()
+        vrLoad(gen, {
+            val auth = gateway.authorization() ?: return@vrLoad "Sign in to Jellyfin first" to null
+            val uid = gateway.userId ?: return@vrLoad "Sign in to Jellyfin first" to null
+            val profile = com.danielportelabyrne.cinema.data.vr.QuestDeviceProfile.build(com.danielportelabyrne.cinema.ui.vr.TvDecoders.video, com.danielportelabyrne.cinema.ui.vr.TvDecoders.audio, name = "Cinema TV")
+            val body = com.danielportelabyrne.cinema.data.vr.JellyfinVrPlayback.playbackInfoBody(profile, 0, vrSettings.allowServerTranscode)
+            val reply = gateway.call("POST", "/Items/$itemId/PlaybackInfo?UserId=$uid", body) ?: return@vrLoad "Couldn't reach Jellyfin" to null
+            when (val c = com.danielportelabyrne.cinema.data.vr.JellyfinVrPlayback.choose(gateway.base, itemId, reply, auth, vrSettings.allowServerTranscode)) {
+                is com.danielportelabyrne.cinema.data.vr.PlaybackChoice.Refused -> c.reason to null
+                is com.danielportelabyrne.cinema.data.vr.PlaybackChoice.Play -> null to c.stream
+            }
+        }) { (why, stream) ->
+            if (stream == null) CinemaToast.show(activity, why ?: "Can't play it", Toast.LENGTH_LONG)
+            else vrPreview(e, stream.url, stream.headers, e.format)
+        }
+    }
+
+    private fun vrPreview(e: com.danielportelabyrne.cinema.data.vr.Experience, url: String, headers: Map<String, String>, format: com.danielportelabyrne.cinema.data.vr.VideoFormat?) {
+        val chosen = com.danielportelabyrne.cinema.data.vr.FormatResolver.resolve(provider = format ?: e.format, manual = vrLocal().override(e.id))
+        com.danielportelabyrne.cinema.ui.vr.VrPreviewActivity.launch(activity, url, headers, e.title, chosen)
     }
 
     // --- Pieces ------------------------------------------------------------------------------------
