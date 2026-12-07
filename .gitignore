@@ -48,3 +48,7 @@ result-*
 
 # Schedule pages fetched by scripts/schedules/build_dataset.py
 scripts/schedules/.cache/
+
+# Native build state (CMake/ninja)
+.cxx/
+.kotlin/

@@ -116,6 +116,18 @@ class JellyfinClient(private val platform: Platform) {
     /** The Authorization header for this TV's sign-in, or null when signed out. Other servers use it to check the viewer. */
     fun authorization(): String? = token?.takeIf { isConnected }?.let { JellyfinApi.authHeader(deviceId, deviceName, it) }
 
+    /** A signed-in call to any Jellyfin API path ("/Users/…/Items?…"), for features with their own requests (VR). Blocking. */
+    fun api(method: String, pathAndQuery: String, json: String? = null): String? =
+        if (!hasServer) null else request(method, JellyfinApi.cleanBase(server) + pathAndQuery, json = json)
+
+    /** This sign-in as the VR code sees it. */
+    fun vrGateway(): com.danielportelabyrne.cinema.data.vr.JellyfinGateway = object : com.danielportelabyrne.cinema.data.vr.JellyfinGateway {
+        override val base: String get() = JellyfinApi.cleanBase(server)
+        override val userId: String? get() = currentUserId?.takeIf { isConnected }
+        override fun authorization(): String? = this@JellyfinClient.authorization()
+        override fun call(method: String, pathAndQuery: String, json: String?): String? = api(method, pathAndQuery, json)
+    }
+
     fun playbackHeaders(): Map<String, String> = token?.let { mapOf("Authorization" to JellyfinApi.authHeader(deviceId, deviceName, it)) }.orEmpty()
 
     fun streamUrl(item: JellyfinItem) = JellyfinApi.directStreamUrl(JellyfinApi.cleanBase(server), item)

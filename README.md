@@ -6,6 +6,8 @@ Everything is set up on the TV the first time it opens. Nothing about anyone's s
 
 For the Linux desktop and Steam Deck version, see [Flatpak installation, controls and building](flatpak/README.md).
 
+For immersive 180° and 360° videos (the optional **Experiences** page on the TV, the **Cinema VR** app for Meta Quest and the server that keeps them), see [VR Experiences and Cinema VR](docs/vr.md).
+
 ## What it needs
 
 | Service | Required? | What it's for |
@@ -202,6 +204,9 @@ This repository holds both Cinema apps and the code they share:
 |---|---|
 | `core/` | Plain Kotlin for the JVM, shared by both apps: the service clients, parsing, the catalogue and the Continue/Restart rules. It knows nothing of Android or the desktop. Its tests run with just a JDK. |
 | `app/` | Cinema for Android TV. |
+| `mobile/` | Cinema for phones. |
+| `vr/` | Cinema VR for Meta Quest (Kotlin and a small native OpenXR part). See [docs/vr.md](docs/vr.md). |
+| `server/vr-acquisition/` | The service that keeps VR videos in Jellyfin. |
 | `desktop/` | Cinema for Linux and the Steam Deck (Compose for Desktop, mpv). |
 | `flatpak/` | Packaging for the desktop app. |
 

@@ -34,12 +34,13 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      # GitHub's Ubuntu runners come with the Android SDK; use its newest sdkmanager to add platform 36.
-      - name: Install Android platform 36
+      # GitHub's Ubuntu runners come with the Android SDK; use its newest sdkmanager to add platform 36, and the NDK and
+      # CMake that Cinema VR's native OpenXR code builds with.
+      - name: Install Android platform 36, NDK and CMake
         run: |
           SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
       - uses: gradle/actions/setup-gradle@v4
       - name: Unit tests and debug build
         # The .ci suffix lets the device tests install this build beside the TV's own Cinema.

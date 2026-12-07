@@ -458,6 +458,116 @@ class SetupFlow(
         p.secondary("Cancel") { integrationsStep() }
     }
 
+    // --- VR Experiences ------------------------------------------------------------------------------
+
+    private val vrSettings by lazy { com.danielportelabyrne.cinema.data.vr.VrSettings(AndroidPlatform(activity)) }
+
+    /** Everything VR Experiences needs, on one page. Nothing here is asked of any server until a button is pressed. */
+    private fun vrStep() {
+        val vr = vrSettings
+        val p = page("VR EXPERIENCES", "VR Experiences", "Immersive 180° and 360° videos: browse and preview them here, keep them on your server, " +
+            "and watch them in Cinema VR on a Meta Quest.")
+        backTo = ::integrationsStep
+        val token = pageToken
+        p.row("Experiences in the menu", if (settings.isOn(Integration.VR_EXPERIENCES)) "On" else "Off: hidden, and nothing is fetched")
+            .button(toggleLabel(Integration.VR_EXPERIENCES)) { settings.setOn(Integration.VR_EXPERIENCES, !settings.isOn(Integration.VR_EXPERIENCES)); changed = true; vrStep() }
+
+        val service = p.row("Download service", vr.acquisitionUrl?.let { "$it · not checked yet" } ?: "Not set up: needed to keep experiences on your server")
+        service.button(if (vr.acquisitionUrl == null) "Set up" else "Change") { vrServiceStep() }
+        if (vr.acquisitionUrl != null) service.button("Test") {
+            service.detail.text = "Checking…"
+            bg({ vr.acquisitionClient()?.health() }) { h ->
+                if (token != pageToken || h == null) return@bg
+                service.detail.text = h.message + (h.storage?.let { s -> " · ${com.danielportelabyrne.cinema.data.vr.VrActions.size(s.freeBytes)} free · library ${com.danielportelabyrne.cinema.data.vr.VrActions.size(s.libraryBytes)} in ${s.libraryCount}" } ?: "") +
+                    (h.torrentClient?.let { " · torrents via $it" } ?: "") + if (h.ok && !h.jellyfinLibrary) " · the Jellyfin VR library isn't set up yet" else ""
+            }
+        }
+
+        val library = p.row("Jellyfin VR library", "\"${vr.libraryName}\" · a Home videos library apart from films and series")
+        library.button("Check") {
+            library.detail.text = "Checking…"
+            bg({ com.danielportelabyrne.cinema.data.vr.JellyfinVrProvider(jellyfin.vrGateway(), { vr.libraryName }).health() }) { h ->
+                if (token == pageToken) library.detail.text = h.message
+            }
+        }
+
+        val quality = p.row("Quality to keep", vr.quality.label)
+        quality.button("Change") {
+            val all = com.danielportelabyrne.cinema.data.vr.QualityPreference.entries
+            vr.quality = all[(all.indexOf(vr.quality) + 1) % all.size]; quality.detail.text = vr.quality.label
+        }
+
+        p.note("Providers: each says what it can do. Nothing is scraped, and nothing is ever bought for you.")
+        vr.providers(if (jellyfin.isConnected) jellyfin.vrGateway() else null).forEach { provider ->
+            val row = p.row(provider.name, (if (vr.providerOn(provider.id)) "On · " else "Off · ") + provider.limitations.ifBlank { provider.capabilities.joinToString { it.name.lowercase() } })
+            row.button("Test") {
+                row.detail.text = "Checking…"
+                bg({ provider.health() }) { h -> if (token == pageToken) row.detail.text = h.message + (h.latencyMs?.let { " · $it ms" } ?: "") }
+            }
+            row.button(if (vr.providerOn(provider.id)) "Turn off" else "Turn on") { vr.setProviderOn(provider.id, !vr.providerOn(provider.id)); changed = true; vrStep() }
+            if (provider is com.danielportelabyrne.cinema.data.vr.DeoVrProvider) row.button("Remove", danger = true) {
+                vr.deoVrSources.firstOrNull { "deovr-" + com.danielportelabyrne.cinema.data.vr.DeoVrProvider.shortHash(it.catalogUrl) == provider.id }?.let { vr.removeDeoVrSource(it) }
+                changed = true; vrStep()
+            }
+        }
+        p.row("DeoVR-format catalogue", "A site that publishes its own catalogue in DeoVR's JSON format").button("Add") { vrDeoVrStep() }
+        com.danielportelabyrne.cinema.data.vr.Studios.ALL.forEach { s -> p.row(s.name, s.policy) }
+        p.row("Server transcoding for the headset", if (vr.allowServerTranscode) "Allowed" else "Off: an 8K file is never converted in real time")
+            .button(if (vr.allowServerTranscode) "Turn off" else "Allow") { vr.allowServerTranscode = !vr.allowServerTranscode; vrStep() }
+        p.primary("Done", R.drawable.ic_cin_check) { integrationsStep() }
+    }
+
+    private fun vrServiceStep() {
+        val vr = vrSettings
+        val p = page("VR EXPERIENCES", "Download service", "The small service that keeps VR experiences on your server (server/vr-acquisition). " +
+            "Downloads carry on with the TV off, and the headset sees the same list.")
+        backTo = ::vrStep
+        val address = p.field("Address, for example http://192.168.1.20:5058", vr.acquisitionUrl)
+        val secret = p.field(if (vr.acquisitionToken != null) "Token (saved; leave blank to keep it)" else "Token (VR_API_TOKEN)", null, password = true)
+        val token = pageToken
+        p.primary("Connect", R.drawable.ic_cin_check) {
+            val a = CinemaSettings.cleanUrl(address.text.toString())
+            if (a == null) { p.status("Enter the service's address."); return@primary }
+            val t = secret.text.toString().ifBlank { vr.acquisitionToken }
+            p.busy("Connecting…")
+            bg({ com.danielportelabyrne.cinema.data.vr.VrAcquisitionClient(a, t).let { c -> c.health() to c.list() } }) { (h, list) ->
+                if (token != pageToken) return@bg
+                if (list is com.danielportelabyrne.cinema.data.vr.VrAcquisitionClient.Outcome.Ok) {
+                    vr.acquisitionUrl = a; if (secret.text.isNotBlank()) vr.acquisitionToken = secret.text.toString(); changed = true; vrStep()
+                } else p.done((list as com.danielportelabyrne.cinema.data.vr.VrAcquisitionClient.Outcome.Failed).reason + if (!h.ok) " (${h.message})" else "")
+            }
+        }
+        if (vr.acquisitionUrl != null) p.secondary("Forget service") { vr.acquisitionUrl = null; vr.acquisitionToken = null; changed = true; vrStep() }
+        p.secondary("Cancel") { vrStep() }
+    }
+
+    private fun vrDeoVrStep() {
+        val vr = vrSettings
+        val p = page("VR EXPERIENCES", "DeoVR-format catalogue", "Its address usually ends in /deovr. This is a site's own feed, not DeoVR's app catalogue.")
+        backTo = ::vrStep
+        val name = p.field("Name", null)
+        val address = p.field("Catalogue address", null)
+        val login = p.field("Sign-in (only if the site gives one)", null)
+        val password = p.field("Password", null, password = true)
+        var keep = false
+        val keepRow = p.row("This site's terms let me keep copies", "No: experiences stream only")
+        keepRow.button("Change") { keep = !keep; keepRow.detail.text = if (keep) "Yes: experiences can be kept on the server" else "No: experiences stream only" }
+        val token = pageToken
+        p.primary("Add", R.drawable.ic_cin_check) {
+            val a = address.text.toString().trim()
+            if (!a.startsWith("http")) { p.status("Enter an http(s) address."); return@primary }
+            val source = com.danielportelabyrne.cinema.data.vr.DeoVrSource(name.text.toString().ifBlank { a.substringAfter("://").substringBefore('/') }, a,
+                login.text.toString().ifBlank { null }, keep)
+            p.busy("Reading the catalogue…")
+            val pw = password.text.toString().ifBlank { null }
+            bg({ com.danielportelabyrne.cinema.data.vr.DeoVrProvider(source, com.danielportelabyrne.cinema.data.vr.VrHttp.DEFAULT, { pw }).health() }) { h ->
+                if (token != pageToken) return@bg
+                if (h.ok) { vr.addDeoVrSource(source, pw); changed = true; vrStep() } else p.done(h.message)
+            }
+        }
+        p.secondary("Cancel") { vrStep() }
+    }
+
     private fun libraryOrderStep() {
         val p = page("SETTINGS", "Library order", "How My library lists your films and series.")
         backTo = ::overview
@@ -479,6 +589,7 @@ class SetupFlow(
             if (integration == Integration.MUSIC) row.button(if (settings.subsonic == null) "Set up" else "Server") { musicStep() }
             if (integration == Integration.STREMIO) row.button(if (settings.stremioKey == null) "Link" else "Open") { stremioStep() }
             if (integration == Integration.SUGGESTASHOW) row.button(if (settings.suggestashowUrl == null) "Set up" else "Server") { suggestashowStep() }
+            if (integration == Integration.VR_EXPERIENCES) row.button("Settings") { vrStep() }
             row.button(toggleLabel(integration)) {
                 settings.setOn(integration, !settings.isOn(integration)); changed = true
                 row.detail.text = integrationDetail(integration)
@@ -661,6 +772,7 @@ class SetupFlow(
                 ?: "On · set up a server to add Music to the menu"
             Integration.STREMIO -> if (settings.stremioKey != null) "On · linked, open it to see and import your saved films" else "On · press Link to port your Stremio library"
             Integration.SUGGESTASHOW -> settings.suggestashowUrl?.let { "On · $it" } ?: "On · set up a server to use it for Picked for you"
+            Integration.VR_EXPERIENCES -> vrSettings.acquisitionUrl?.let { "On · downloads through $it" } ?: "On · Experiences is in the menu; set up the download service to keep videos"
         }
     }
 

@@ -3,7 +3,9 @@ package com.danielportelabyrne.cinema.data.update
 import org.json.JSONObject
 
 /** A newer build of Cinema published on GitHub: its build number, title, the app file to install and its notes. */
-data class AvailableUpdate(val build: Int, val title: String, val apkUrl: String, val sizeBytes: Long, val notes: String?)
+data class AvailableUpdate(val build: Int, val title: String, val apkUrl: String, val sizeBytes: Long, val notes: String?,
+                           /** The file's SHA-256 as GitHub reports it (the asset's "digest"), lower-case hex; null on older releases. */
+                           val sha256: String? = null, val prerelease: Boolean = false)
 
 /**
  * How Cinema finds out about a newer build. Every push to main builds the signed app and publishes it as a GitHub
@@ -20,13 +22,28 @@ object UpdateCheck {
      */
     fun parse(json: String, assetName: String = APK_NAME, allowHttp: Boolean = false): AvailableUpdate? {
         val o = try { JSONObject(json) } catch (_: Exception) { return null }
+        return parseRelease(o, assetName, allowHttp, includePrerelease = false)
+    }
+
+    /** The release list's URL (newest first), for the experimental channel, which also takes pre-releases. */
+    const val LIST_URL = "https://api.github.com/repos/DanielPortelaByrne/cinema-tv/releases?per_page=15"
+
+    /** The newest usable release in GitHub's release list. */
+    fun parseNewest(json: String, assetName: String, includePrerelease: Boolean, allowHttp: Boolean = false): AvailableUpdate? {
+        val a = try { org.json.JSONArray(json) } catch (_: Exception) { return null }
+        return (0 until a.length()).mapNotNull { a.optJSONObject(it) }.mapNotNull { parseRelease(it, assetName, allowHttp, includePrerelease) }.maxByOrNull { it.build }
+    }
+
+    private fun parseRelease(o: JSONObject, assetName: String, allowHttp: Boolean, includePrerelease: Boolean): AvailableUpdate? {
         val build = buildOf(o.optString("tag_name")) ?: return null
-        if (o.optBoolean("draft") || o.optBoolean("prerelease")) return null
+        if (o.optBoolean("draft") || (o.optBoolean("prerelease") && !includePrerelease)) return null
         val assets = o.optJSONArray("assets") ?: return null
         val asset = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }.firstOrNull { it.optString("name") == assetName } ?: return null
         val url = asset.optString("browser_download_url").takeIf { it.startsWith("https://") || (allowHttp && it.startsWith("http://")) } ?: return null
+        val digest = asset.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")?.lowercase()
+            ?.takeIf { Regex("^[0-9a-f]{64}$").matches(it) }
         return AvailableUpdate(build, o.optString("name").ifBlank { "Cinema build $build" }, url, asset.optLong("size"),
-            o.optString("body").trim().ifBlank { null })
+            o.optString("body").trim().ifBlank { null }, digest, o.optBoolean("prerelease"))
     }
 
     /** The build number in a release tag ("build-312" is 312), or null for any other tag. */

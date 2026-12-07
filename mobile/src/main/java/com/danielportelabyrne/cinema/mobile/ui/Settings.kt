@@ -138,7 +138,8 @@ fun SettingsScreen(model: Model) {
 /** The TV's Integrations page: each optional service switched on or off, Music with its server, Stremio with its link. */
 @Composable
 private fun Integrations(model: Model) {
-    val integrations = remember { Integration.entries.filterNot { it == Integration.SUGGESTASHOW } }
+    // VR Experiences lives on the TV and the headset; the phone has nothing to show for it.
+    val integrations = remember { Integration.entries.filterNot { it == Integration.SUGGESTASHOW || it == Integration.VR_EXPERIENCES } }
     val on = remember { mutableStateMapOf<Integration, Boolean>().apply { integrations.forEach { put(it, model.settings.isOn(it)) } } }
     var musicOpen by remember { mutableStateOf(false) }
     Card {
@@ -169,7 +170,7 @@ private fun Integrations(model: Model) {
 private fun detail(model: Model, i: Integration, on: Boolean): String {
     if (!on) return "Off · ${i.summary}"
     return when (i) {
-        Integration.LETTERBOXD, Integration.SUGGESTASHOW -> "On · ${i.summary}"
+        Integration.LETTERBOXD, Integration.SUGGESTASHOW, Integration.VR_EXPERIENCES -> "On · ${i.summary}"
         Integration.MUSIC -> model.settings.subsonic?.let { "On · ${it.baseUrl}" + if (it.username.isNotBlank()) " · ${it.username}" else "" } ?: "On · set up a server to add Music"
         Integration.STREMIO -> if (model.settings.stremioKey != null) "On · linked" else "On · not linked yet"
     }
