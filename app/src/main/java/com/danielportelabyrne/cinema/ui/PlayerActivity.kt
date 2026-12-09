@@ -470,6 +470,10 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
         mediaSession = androidx.media3.session.MediaSession.Builder(this, sessionPlayer).setId("video-${System.identityHashCode(this)}").build()
+        player.addListener(object : androidx.media3.common.Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) = publishNowPlaying()
+            override fun onPlaybackStateChanged(playbackState: Int) = publishNowPlaying()
+        })
         view = PlayerView(this).apply {
             player = this@PlayerActivity.player
             // Waiting for the picture shows Cinema's wavy loader (below), not the stock spinner.
@@ -1679,6 +1683,7 @@ class PlayerActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         if (::player.isInitialized) {
+            com.danielportelabyrne.cinema.remote.NowPlaying.clear()
             learnFromExit()
             saveResume()
             snapshotToContinue()
@@ -1775,7 +1780,15 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    /** Tells the paired Life OS phone what is on screen (see remote/NowPlaying). */
+    private fun publishNowPlaying() {
+        if (!::player.isInitialized) return
+        val dur = player.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET } ?: 0L
+        com.danielportelabyrne.cinema.remote.NowPlaying.update(title, streamEpisode?.first, streamEpisode?.second, live, player.currentPosition, dur, player.isPlaying)
+    }
+
     override fun onDestroy() {
+        com.danielportelabyrne.cinema.remote.NowPlaying.clear()
         recordStreamProgress(); recordHistory()
         lbWorker.shutdownNow(); lbPictures.shutdownNow()
         episodeGeneration++

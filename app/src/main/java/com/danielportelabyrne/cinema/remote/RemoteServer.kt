@@ -140,6 +140,7 @@ object RemoteServer {
                 val p = AndroidPlatform(app)
                 200 to LifeOsHistoryExport.profilesJson(p.preferences("accounts"))
             }
+            "GET" to "/lifeos/now-playing" -> if (!known(r.headers[RemoteProtocol.TOKEN_HEADER.lowercase()])) 401 to "" else 200 to NowPlaying.json()
             "GET" to "/lifeos/history" -> if (!known(r.headers[RemoteProtocol.TOKEN_HEADER.lowercase()])) 401 to "" else {
                 val base = AndroidPlatform(app)
                 val accountsPrefs = base.preferences("accounts")
