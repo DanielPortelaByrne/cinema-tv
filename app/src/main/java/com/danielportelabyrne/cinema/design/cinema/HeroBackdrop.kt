@@ -83,19 +83,25 @@ class HeroBackdrop(context: Context, private val focusX: Float = 0.5f, private v
 }
 
 /**
- * Two fades of the Cinema ground (one across, one down) in one pass (`bdgrad` in the mockups). Each fade is a list of
+ * Two fades of the Cinema ground (one across, one down) (`bdgrad` in the mockups). Each fade is a list of
  * (position, alpha) stops over [Cinema.BG].
+ *
+ * The two are drawn one over the other, not joined in a ComposeShader: before API 28 the GPU renderer cannot compose
+ * two shaders of the same type, and on Fire OS 6 (Android 7.1) such a paint filled the whole page with white.
+ * Drawing the down fade over the across fade is what SRC_OVER composing gave, so it looks the same everywhere.
  */
 class Scrim(private val across: List<Pair<Float, Float>>, private val down: List<Pair<Float, Float>>) : Drawable() {
-    private val paint = Paint().apply { isDither = true }
+    private val acrossPaint = Paint().apply { isDither = true }
+    private val downPaint = Paint().apply { isDither = true }
     override fun onBoundsChange(b: android.graphics.Rect) {
         fun grad(stops: List<Pair<Float, Float>>, x1: Float, y1: Float) = LinearGradient(b.left.toFloat(), b.top.toFloat(), x1, y1,
             stops.map { Cinema.alpha(Cinema.BG, it.second) }.toIntArray(), stops.map { it.first }.toFloatArray(), Shader.TileMode.CLAMP)
-        paint.shader = ComposeShader(grad(across, b.right.toFloat(), b.top.toFloat()), grad(down, b.left.toFloat(), b.bottom.toFloat()), PorterDuff.Mode.SRC_OVER)
+        acrossPaint.shader = grad(across, b.right.toFloat(), b.top.toFloat())
+        downPaint.shader = grad(down, b.left.toFloat(), b.bottom.toFloat())
     }
-    override fun draw(canvas: Canvas) { canvas.drawRect(bounds, paint) }
-    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
-    override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { paint.colorFilter = colorFilter }
+    override fun draw(canvas: Canvas) { canvas.drawRect(bounds, acrossPaint); canvas.drawRect(bounds, downPaint) }
+    override fun setAlpha(alpha: Int) { acrossPaint.alpha = alpha; downPaint.alpha = alpha }
+    override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { acrossPaint.colorFilter = colorFilter; downPaint.colorFilter = colorFilter }
     @Deprecated("Deprecated in Java") override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
 
     companion object {

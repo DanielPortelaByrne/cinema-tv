@@ -403,10 +403,15 @@ class PhonePairing(
     }
 }
 
-/** The TV's address on the home network, for the phone to open. Null when there is no such address (Wi-Fi off). */
+/**
+ * The TV's address on the home network, for the phone to open. Null when there is no such address (Wi-Fi off).
+ * A VPN on the TV (tun0, wg0, ppp0...) also has a private address, but the phone can't reach it, so VPN and other
+ * point-to-point or virtual interfaces are skipped, and Wi-Fi and Ethernet are preferred over anything else left.
+ */
 fun lanAddress(): String? = try {
     NetworkInterface.getNetworkInterfaces()?.let { Collections.list(it) }.orEmpty()
-        .filter { it.isUp && !it.isLoopback }
+        .filter { it.isUp && !it.isLoopback && !it.isPointToPoint && !it.isVirtual && !isVpnInterface(it.name) }
+        .sortedBy { if (isHomeInterface(it.name)) 0 else 1 }
         .flatMap { Collections.list(it.inetAddresses) }
         .filterIsInstance<Inet4Address>()
         .firstOrNull { !it.isLoopbackAddress && it.isSiteLocalAddress }
@@ -414,6 +419,12 @@ fun lanAddress(): String? = try {
 } catch (_: Exception) {
     null
 }
+
+private val VPN_INTERFACE_PREFIXES = listOf("tun", "tap", "ppp", "wg", "ipsec", "utun", "tailscale", "zt")
+private val HOME_INTERFACE_PREFIXES = listOf("wlan", "eth", "en", "wl")
+
+internal fun isVpnInterface(name: String): Boolean = VPN_INTERFACE_PREFIXES.any { name.startsWith(it) }
+internal fun isHomeInterface(name: String): Boolean = HOME_INTERFACE_PREFIXES.any { name.startsWith(it) }
 
 /** A QR code drawn as a bitmap, with a white quiet zone, so the TV can show it without a web service. */
 object PhoneQr {

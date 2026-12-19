@@ -32,11 +32,19 @@ object TvDecoders {
                 val fps = try { v.getSupportedFrameRatesFor(maxW, maxH).upper } catch (_: Exception) { null }
                 val tenBit = caps.profileLevels.any { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 && codec == "hevc" ||
                     it.profile == MediaCodecInfo.CodecProfileLevel.VP9Profile2 && codec == "vp9" }
-                out += DecoderCaps(codec, info.isHardwareAccelerated, maxW, maxH, fps, caps.profileLevels.map { it.profile.toString() }.distinct(), tenBit)
+                out += DecoderCaps(codec, isHardware(info), maxW, maxH, fps, caps.profileLevels.map { it.profile.toString() }.distinct(), tenBit)
             }
         }
         out
     }
+
+    /**
+     * Whether a decoder is a hardware one. MediaCodecInfo says so itself from API 29; before that (Fire OS 6 is API 25)
+     * Android's own software decoders are the ones named OMX.google.* or c2.android.*, and the rest are the chip's.
+     */
+    private fun isHardware(info: MediaCodecInfo): Boolean =
+        if (android.os.Build.VERSION.SDK_INT >= 29) info.isHardwareAccelerated
+        else !info.name.startsWith("OMX.google.", ignoreCase = true) && !info.name.startsWith("c2.android.", ignoreCase = true)
 
     val audio: List<String> by lazy {
         val map = mapOf("audio/mp4a-latm" to "aac", "audio/mpeg" to "mp3", "audio/opus" to "opus", "audio/flac" to "flac",
