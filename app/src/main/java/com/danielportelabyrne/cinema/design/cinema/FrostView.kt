@@ -112,6 +112,7 @@ class FrostView(context: Context, private val sources: List<View>, private val r
 
     /** Draws the strip of the sources beneath this view, at [SCALE], into the snapshot, and hands it to the blur. */
     private fun takeSnapshot() {
+        if (Build.VERSION.SDK_INT < 31) return   // the node only exists from 31; said here too so lint can see it
         val n = node ?: return
         if (width <= 0 || height <= 0) return
         lastSnapAt = SystemClock.uptimeMillis()
@@ -152,6 +153,7 @@ class FrostView(context: Context, private val sources: List<View>, private val r
      * rail). A plain View.draw() of the page would paint every row and card in software, ~45 ms on the TV; this paints
      * the handful under the rail. Backgrounds and pictures are drawn; outlines and shadows are not (the blur hides them).
      */
+    @androidx.annotation.RequiresApi(31)
     private fun drawUnder(v: View, c: Canvas) {
         // Card pictures are hardware bitmaps, which a software canvas cannot draw: under the blur their card's own colour
         // stands in for them, which costs nothing and reads the same once blurred.

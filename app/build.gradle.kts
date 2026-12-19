@@ -80,6 +80,8 @@ android {
     }
 
     compileOptions {
+        // Fire OS 6 sticks run Android 7.1 (API 25), which has no java.time; desugaring bundles it into the APK.
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -94,6 +96,7 @@ android {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation(project(":core"))
 
     implementation("androidx.core:core-ktx:1.13.1")
