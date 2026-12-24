@@ -222,6 +222,20 @@ class JellyfinClient(private val platform: Platform) {
         c.exchange { if (c.responseCode in 200..299) JSONObject(c.inputStream.bufferedReader().use { it.readText() }).optString("Name").ifBlank { null } else null }
     } catch (_: Exception) { null }
 
+    data class ServerPerson(val id: String, val name: String, val hasPassword: Boolean)
+
+    fun serverPeople(): List<ServerPerson> {
+        val body = api("GET", "/Users") ?: return emptyList()
+        return runCatching {
+            val users = org.json.JSONArray(body)
+            (0 until users.length()).mapNotNull { index ->
+                val user = users.getJSONObject(index)
+                if (user.optJSONObject("Policy")?.optBoolean("IsDisabled") == true) return@mapNotNull null
+                ServerPerson(user.getString("Id"), user.getString("Name"), user.optBoolean("HasPassword", true))
+            }
+        }.getOrDefault(emptyList())
+    }
+
     /**
      * Makes a new Jellyfin user called [name], with no password, using this TV's sign-in (which must be an administrator).
      * Returns its session, or a short reason it could not be made.

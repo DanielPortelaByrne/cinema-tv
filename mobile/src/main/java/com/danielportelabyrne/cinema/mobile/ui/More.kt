@@ -55,6 +55,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.danielportelabyrne.cinema.data.movies.ByteSize
 import com.danielportelabyrne.cinema.data.movies.Kind
+import com.danielportelabyrne.cinema.data.movies.DownloadAction
+import com.danielportelabyrne.cinema.data.movies.DownloadActionResult
 import com.danielportelabyrne.cinema.data.movies.QueueItem
 import com.danielportelabyrne.cinema.data.movies.SeerrRequest
 import com.danielportelabyrne.cinema.data.movies.Stage
@@ -229,6 +231,36 @@ fun OfflineScreen(model: Model) {
 
 @Composable
 fun DownloadsScreen(model: Model) {
+    var removing by remember { mutableStateOf<QueueItem?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    fun prioritize(item: QueueItem, action: DownloadAction) {
+        busy = true
+        model.bg({ model.queue.prioritize(item, action) }) { result ->
+            busy = false
+            model.toast(when (result) {
+                DownloadActionResult.DONE -> if (action == DownloadAction.NEXT) "Moved ${item.title} to the front" else "Starting ${item.title} now"
+                DownloadActionResult.QUEUE_DISABLED -> "Queueing is off. Use Download now."
+                DownloadActionResult.NEEDS_SIGN_IN -> "Sign in to the torrent client in Settings"
+                DownloadActionResult.NOT_CONFIGURED -> "Check the torrent client in Settings"
+                DownloadActionResult.NOT_FOUND -> "This download has finished or left the queue"
+                else -> "Couldn't change the download"
+            })
+        }
+    }
+    removing?.let { item ->
+        AlertDialog(onDismissRequest = { removing = null },
+            title = { Text("Remove ${item.title}?") },
+            text = { Text("This deletes the finished torrent and its downloaded files. The library copy is kept.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    removing = null
+                    model.bg({ model.queue.removeCompleted(item) }) { ok ->
+                        model.toast(if (ok == true) "Download removed" else "Couldn't remove download")
+                    }
+                }) { Text("Remove files") }
+            },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Keep") } })
+    }
     var items by remember { mutableStateOf<List<QueueItem>?>(null) }
     var failed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -255,8 +287,19 @@ fun DownloadsScreen(model: Model) {
                                     style = MaterialTheme.typography.bodySmall, color = Palette.ivoryMuted)
                             }
                             if (q.canCancel) TextButton(onClick = {
-                                model.bg({ model.queue.cancel(q) }) { ok -> model.toast(if (ok == true) "Cancelled ${q.title}" else "Couldn't cancel ${q.title}"); items = items?.filterNot { it === q } }
+                                model.bg({ model.queue.cancel(q) }) { ok -> model.toast(if (ok == true) "Cancelled ${q.title}" else "Couldn't cancel ${q.title}"); if (ok == true) items = items?.filterNot { it === q } }
                             }) { Text("Cancel", color = Palette.terracotta) }
+                        }
+                        if (q.canPrioritize) Row {
+                            TextButton(enabled = !busy, onClick = { prioritize(q, DownloadAction.NEXT) }) {
+                                Text("Download next", color = Palette.terracotta)
+                            }
+                            TextButton(enabled = !busy, onClick = { prioritize(q, DownloadAction.NOW) }) {
+                                Text("Download now", color = Palette.terracotta)
+                            }
+                        }
+                        if (q.canRemoveCompleted) TextButton(onClick = { removing = q }) {
+                            Text("Remove download and files", color = Palette.terracotta)
                         }
                         q.progress()?.let { WaveBar(it, Modifier.padding(top = 6.dp)) }
                     }
@@ -297,6 +340,14 @@ fun RequestsScreen(model: Model) {
                             r.progress()?.takeIf { r.stage == Stage.DOWNLOADING }?.let {
                                 WaveBar(it, Modifier.padding(top = 6.dp))
                             }
+                        }
+                        if (r.stage == Stage.SEARCHING || r.stage == Stage.FAILED) {
+                            TextButton(onClick = {
+                                model.bg({
+                                    if (model.seerr.hasRequestHelper) model.seerr.retrySearch(r.id)
+                                    else model.queue.searchAgain(r)
+                                }) { ok -> model.toast(if (ok == true) "Search started" else "Couldn't start search") }
+                            }) { Text("Search again", color = Palette.terracotta) }
                         }
                         if (r.canCancel) TextButton(onClick = {
                             model.bg({ model.queue.cancelRequest(r) }) { ok -> model.toast(if (ok == true) "Request cancelled" else "Couldn't cancel"); if (ok == true) list = list?.filterNot { it.id == r.id } }

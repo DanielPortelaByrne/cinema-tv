@@ -50,6 +50,7 @@ class WhoScreen(
     /** Finds a person's favourite-title characters off the main thread and hands them back on it (see FavouriteCharacters). */
     private val favourites: (CinemaAccount, (List<Pair<String, String>>) -> Unit) -> Unit = { _, _ -> },
     /** Who has found Gold Mode (hold OK on a face for three seconds) and who has it on. */
+    private val available: List<JellyfinClient.ServerPerson> = emptyList(),
     private val gold: GoldProfiles = GoldProfiles.saved(activity),
     private val onChosen: (CinemaAccount) -> Unit
 ) {
@@ -148,14 +149,22 @@ class WhoScreen(
         val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP; clipChildren = false; clipToPadding = false }
         var first: View? = null
         val active = focusUser ?: accounts.active()?.userId
-        accounts.all().forEach { a ->
+        val saved = accounts.all()
+        val remote = available.filter { user -> saved.none { it.userId == user.id } }
+        (saved + remote.map { CinemaAccount(it.id, it.name) }).forEach { a ->
             val (box, tile, pencil) = person(a)
             row.addView(box, LinearLayout.LayoutParams(p(300), -2))
             if (first == null || a.userId == active) first = if (onPencil && a.userId == focusUser) pencil else tile
         }
         val (addBox, add, _) = person(null)
         row.addView(addBox, LinearLayout.LayoutParams(p(300), -2))
-        column.addView(row, LinearLayout.LayoutParams(-2, -2).apply { topMargin = p(90) })
+        val strip = android.widget.HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            isFocusable = false
+            setPadding(p(30), p(30), p(30), 0)
+            addView(row)
+        }
+        column.addView(strip, LinearLayout.LayoutParams(-2, -2).apply { topMargin = p(60) })
         root.addView(column, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         // Where Gold Mode speaks: low on the screen, so the row of faces never moves.
         goldCaption = Cinema.text(activity, "", 26, Cinema.SAFFRON, weight = 500, tracking = 0.12f).apply { alpha = 0f; gravity = Gravity.CENTER }
@@ -292,12 +301,18 @@ class WhoScreen(
             setOnKeyListener { _, code, e -> key(code, e) }
             setOnFocusChangeListener { v, f -> if (!f) cancelHoldNow(); v.invalidate(); label.setTextColor(if (f) Cinema.CREAM else rest)
                 v.animate().scaleX(if (f) 1.06f else 1f).scaleY(if (f) 1.06f else 1f).setDuration(160).start() }
-            setOnClickListener { if (a != null) onChosen(a) else nameEntry() }
+            setOnClickListener {
+                when {
+                    a == null -> nameEntry()
+                    accounts.all().any { it.userId == a.userId } -> onChosen(a)
+                    else -> join(a)
+                }
+            }
         }
         box.addView(tile, LinearLayout.LayoutParams(p(240), p(240)))
         box.addView(label, LinearLayout.LayoutParams(-2, -2).apply { topMargin = p(14) })
         var pencil: View? = null
-        if (a != null) {
+        if (a != null && accounts.all().any { it.userId == a.userId }) {
             // The pencil: just its outline under the name, dim at rest; focused, saffron and a little larger.
             val icon = Cinema.icon(activity, R.drawable.ic_cin_pencil, Cinema.alpha(Cinema.CREAM, 0.6f))
             val pen = FrameLayout(activity).apply {
@@ -326,13 +341,25 @@ class WhoScreen(
 
     // --- Someone new: their name, typed on the keyboard, and a Jellyfin user made for them ---------------------
 
+    private fun join(person: CinemaAccount) {
+        busy("Signing in as ${person.name}…")
+        Thread {
+            val session = jellyfin.authenticate(person.name, "")
+            activity.runOnUiThread {
+                if (closed) return@runOnUiThread
+                if (session?.userId == person.userId) added(session, person.name)
+                else quickConnect(person)
+            }
+        }.start()
+    }
+
     private fun nameEntry(startText: String = "", error: String? = null) {
         root.removeAllViews()
         backTo = { people() }
         var typed = startText
         val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false }
         column.addView(Cinema.text(activity, "Add someone", 64, Cinema.CREAM, serif = true))
-        column.addView(Cinema.text(activity, "Type their name. Cinema makes them a user on your Jellyfin server, with their own watchlist, history and pages.", 24, Cinema.MUTED),
+        column.addView(Cinema.text(activity, "Enter an existing name or create a new profile. For a password, use Quick Connect.", 24, Cinema.MUTED),
             LinearLayout.LayoutParams(p(980), -2).apply { topMargin = p(12) })
         val field = Cinema.text(activity, typed, 48, Cinema.CREAM, weight = 300).apply { maxLines = 1 }
         column.addView(field, LinearLayout.LayoutParams(p(980), -2).apply { topMargin = p(30) })
@@ -354,6 +381,15 @@ class WhoScreen(
             if (accounts.all().any { it.name.equals(name, ignoreCase = true) }) { note.text = "$name is already on Cinema"; note.visibility = View.VISIBLE; return@setOnClickListener }
             busy("Adding $name…")
             Thread {
+                val match = jellyfin.serverPeople().firstOrNull { it.name.equals(name, true) }
+                if (match != null) {
+                    activity.runOnUiThread {
+                        if (closed) return@runOnUiThread
+                        val person = CinemaAccount(match.id, match.name)
+                        if (match.hasPassword) quickConnect(person) else join(person)
+                    }
+                    return@Thread
+                }
                 val (session, why) = jellyfin.createUser(name)
                 android.util.Log.w("Accounts", "add someone: ${if (session != null) "made" else "failed: $why"}")
                 activity.runOnUiThread {

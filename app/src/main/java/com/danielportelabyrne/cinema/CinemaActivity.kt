@@ -105,6 +105,7 @@ class CinemaActivity : AppCompatActivity() {
             if (copyFrom != null && copyTo != null) { intent?.removeExtra(EXTRA_COPY_FROM); copyPerson(accounts, jf, platform, copyFrom, copyTo) }
             val launcher = com.danielportelabyrne.cinema.data.account.LauncherProfile.current(this)
             val asked = intent?.getStringExtra(EXTRA_PERSON)?.let { id -> accounts.all().firstOrNull { it.userId == id } }
+            val available = jf.serverPeople().filter { !it.hasPassword }
             val matched = launcher?.let { accounts.forLauncher(it) }
             val resuming = intent?.action == ContinueWatchingContract.actionResume(packageName)
             android.util.Log.w("Accounts", "launch: ${accounts.all().size} people, launcher=${launcher?.name}, matched=${matched?.name}, asked=${asked?.name}, resuming=$resuming")
@@ -116,11 +117,11 @@ class CinemaActivity : AppCompatActivity() {
                     asked != null -> asked
                     matched != null -> matched
                     resuming -> accounts.active()
-                    launcher == null && all.size == 1 -> all.first()
+                    launcher == null && all.size == 1 && available.all { it.id == all.first().userId } -> all.first()
                     else -> null
                 }
                 if (direct != null) { launcher?.takeIf { asked == null }?.let { accounts.link(direct.userId, it) }; become(accounts, jf, direct, go); return@runOnUiThread }
-                whoScreen = com.danielportelabyrne.cinema.ui.account.WhoScreen(this, findViewById(R.id.cinemaRoot), accounts, jf, infoSheet, launcher,
+                whoScreen = com.danielportelabyrne.cinema.ui.account.WhoScreen(this, findViewById(R.id.cinemaRoot), accounts, jf, infoSheet, launcher, available = available,
                     favourites = { a, give -> favouriteCharacters(accounts, jf, a, give) }) { person ->
                     // Remembered only when it is plainly the same person; otherwise Cinema asks again next time.
                     launcher?.takeIf { com.danielportelabyrne.cinema.data.account.AccountStore.sameName(it, person) }?.let { accounts.link(person.userId, it) }

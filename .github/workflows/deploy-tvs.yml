@@ -209,6 +209,8 @@ jobs:
           retention-days: 7
 
   deploy:
+    # Feature builds can publish an in-app update without directly installing on TVs.
+    if: github.ref == 'refs/heads/main'
     needs: [build, build-launcher]
     runs-on: [self-hosted, cinema-devices, steamdeck]
     timeout-minutes: 60

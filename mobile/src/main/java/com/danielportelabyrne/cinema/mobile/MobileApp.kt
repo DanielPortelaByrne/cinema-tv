@@ -1,6 +1,7 @@
 package com.danielportelabyrne.cinema.mobile
 
 import android.app.Application
+import kotlinx.coroutines.cancel
 import android.util.Log as AndroidLog
 import com.danielportelabyrne.cinema.platform.Log
 
@@ -8,6 +9,12 @@ import com.danielportelabyrne.cinema.platform.Log
 class MobileApp : Application() {
     lateinit var model: Model
         private set
+
+    fun reloadViewer() {
+        model.client.stopLibraryPolling()
+        model.scope.cancel()
+        model = Model(this)
+    }
 
     override fun onCreate() {
         super.onCreate()

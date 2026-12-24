@@ -18,8 +18,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * The shared code's view of a phone: private files, SharedPreferences and Keystore-sealed secrets. A phone belongs to
- * one person, so unlike the TV there is no per-person scoping of files.
+ * The shared code's view of a phone: private files, SharedPreferences and Keystore-sealed secrets.
  */
 class MobilePlatform(context: Context) : Platform {
     private val app = context.applicationContext
@@ -28,9 +27,23 @@ class MobilePlatform(context: Context) : Platform {
     override val cacheDir: File get() = app.cacheDir
     override val deviceName: String = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}".trim()
 
-    override fun preferences(name: String): Preferences = MobilePreferences(app.getSharedPreferences(name, Context.MODE_PRIVATE))
-    override fun hasPreferences(name: String): Boolean = File(app.applicationInfo.dataDir, "shared_prefs/$name.xml").exists()
-    override fun deletePreferences(name: String): Boolean = app.deleteSharedPreferences(name)
+    // Keep this installation's original files for the first viewer. Bind each new
+    // platform instance to one viewer so pending work cannot write into another profile.
+    private val viewer = app.getSharedPreferences("jellyfin", Context.MODE_PRIVATE).getString("userId", null)
+    private val owners = app.getSharedPreferences("profile_owner", Context.MODE_PRIVATE)
+    private val original = owners.getString("original", null) ?: viewer?.also {
+        owners.edit().putString("original", it).commit()
+    }
+
+    private fun storageName(name: String): String {
+        if (viewer == null || viewer == original) return name
+        if (name == "profile_sync") return "profile_sync~$viewer"
+        return com.danielportelabyrne.cinema.data.account.ProfileScope.fileNameFor(name, viewer)
+    }
+
+    override fun preferences(name: String): Preferences = MobilePreferences(app.getSharedPreferences(storageName(name), Context.MODE_PRIVATE))
+    override fun hasPreferences(name: String): Boolean = File(app.applicationInfo.dataDir, "shared_prefs/${storageName(name)}.xml").exists()
+    override fun deletePreferences(name: String): Boolean = app.deleteSharedPreferences(storageName(name))
 
     override fun readAsset(name: String): String? = try {
         app.assets.open(name).bufferedReader().use { it.readText() }

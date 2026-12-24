@@ -65,6 +65,11 @@ fun SettingsScreen(model: Model) {
                 LaunchedEffect(Unit) { model.bg({ model.client.userName() }) { name = it } }
                 Text(model.client.server.ifBlank { "Not signed in" }, color = Palette.ivory)
                 name?.let { Text("Signed in as $it", color = Palette.ivoryMuted, style = MaterialTheme.typography.bodySmall) }
+                var switching by remember { mutableStateOf(false) }
+                TextButton(onClick = { switching = !switching }) {
+                    Text(if (switching) "Close profile picker" else "Switch profile", color = Palette.terracotta)
+                }
+                if (switching) ProfilePicker(model)
                 TextButton(onClick = { model.client.forget(); model.settings.setupDone = false; model.stack.clear(); model.needsSetup = true }) {
                     Text("Sign out and change server", color = Palette.terracotta)
                 }
@@ -322,3 +327,37 @@ private fun Field(label: String, value: String, onChange: (String) -> Unit) {
 
 @Composable
 private fun Save(onClick: () -> Unit) { Gap(8.dp); PrimaryButton("Save", Icons.Filled.Check, onClick = onClick) }
+
+@Composable
+private fun ProfilePicker(model: Model) {
+    val activity = androidx.compose.ui.platform.LocalContext.current as android.app.Activity
+    var names by remember { mutableStateOf(emptyList<String>()) }
+    var user by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        model.bg({ model.client.serverPeople().filter { !it.hasPassword && it.id != model.client.currentUserId }.map { it.name } }) {
+            names = it.orEmpty()
+        }
+    }
+    names.forEach { name ->
+        TextButton(onClick = { user = name; password = "" }) { Text(name, color = Palette.butter) }
+    }
+    Field("Jellyfin username", user) { user = it }
+    OutlinedTextField(password, { password = it }, label = { Text("Password if required") },
+        singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+    TextButton(enabled = !busy && user.isNotBlank(), onClick = {
+        busy = true
+        val login = user.trim()
+        val secret = password
+        model.bg({ model.client.authenticate(login, secret) }) { session ->
+            busy = false
+            if (session == null) model.toast("Couldn't sign in. Check your name and password.")
+            else {
+                model.client.restoreSession(session)
+                (activity.application as com.danielportelabyrne.cinema.mobile.MobileApp).reloadViewer()
+                activity.recreate()
+            }
+        }
+    }) { Text("Sign in", color = Palette.terracotta) }
+}
