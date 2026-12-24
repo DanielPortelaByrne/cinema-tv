@@ -105,7 +105,7 @@ class CinemaActivity : AppCompatActivity() {
             if (copyFrom != null && copyTo != null) { intent?.removeExtra(EXTRA_COPY_FROM); copyPerson(accounts, jf, platform, copyFrom, copyTo) }
             val launcher = com.danielportelabyrne.cinema.data.account.LauncherProfile.current(this)
             val asked = intent?.getStringExtra(EXTRA_PERSON)?.let { id -> accounts.all().firstOrNull { it.userId == id } }
-            val available = jf.serverPeople().filter { !it.hasPassword }
+            val available = jf.serverPeople()
             val matched = launcher?.let { accounts.forLauncher(it) }
             val resuming = intent?.action == ContinueWatchingContract.actionResume(packageName)
             android.util.Log.w("Accounts", "launch: ${accounts.all().size} people, launcher=${launcher?.name}, matched=${matched?.name}, asked=${asked?.name}, resuming=$resuming")

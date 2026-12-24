@@ -336,7 +336,7 @@ private fun ProfilePicker(model: Model) {
     var password by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        model.bg({ model.client.serverPeople().filter { !it.hasPassword && it.id != model.client.currentUserId }.map { it.name } }) {
+        model.bg({ model.client.serverPeople().filter { it.id != model.client.currentUserId }.map { it.name } }) {
             names = it.orEmpty()
         }
     }

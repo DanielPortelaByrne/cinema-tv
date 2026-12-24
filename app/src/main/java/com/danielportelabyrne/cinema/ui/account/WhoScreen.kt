@@ -305,6 +305,7 @@ class WhoScreen(
                 when {
                     a == null -> nameEntry()
                     accounts.all().any { it.userId == a.userId } -> onChosen(a)
+                    available.any { it.id == a.userId && it.hasPassword } -> signIn(a)
                     else -> join(a)
                 }
             }
@@ -341,14 +342,30 @@ class WhoScreen(
 
     // --- Someone new: their name, typed on the keyboard, and a Jellyfin user made for them ---------------------
 
-    private fun join(person: CinemaAccount) {
+    private fun signIn(person: CinemaAccount) {
+        val password = android.widget.EditText(activity).apply {
+            hint = "Password (leave blank if none)"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine()
+        }
+        android.app.AlertDialog.Builder(activity)
+            .setTitle("Sign in as ${person.name}")
+            .setView(password)
+            .setPositiveButton("Sign in") { _, _ -> join(person, password.text.toString()) }
+            .setNeutralButton("Quick Connect") { _, _ -> quickConnect(person) }
+            .setNegativeButton("Cancel") { _, _ -> people() }
+            .setOnCancelListener { people() }
+            .show()
+    }
+
+    private fun join(person: CinemaAccount, password: String = "") {
         busy("Signing in as ${person.name}…")
         Thread {
-            val session = jellyfin.authenticate(person.name, "")
+            val session = jellyfin.authenticate(person.name, password)
             activity.runOnUiThread {
                 if (closed) return@runOnUiThread
                 if (session?.userId == person.userId) added(session, person.name)
-                else quickConnect(person)
+                else problem("Couldn’t sign in", "Check the password or use Quick Connect.")
             }
         }.start()
     }
@@ -359,7 +376,7 @@ class WhoScreen(
         var typed = startText
         val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false }
         column.addView(Cinema.text(activity, "Add someone", 64, Cinema.CREAM, serif = true))
-        column.addView(Cinema.text(activity, "Enter an existing name or create a new profile. For a password, use Quick Connect.", 24, Cinema.MUTED),
+        column.addView(Cinema.text(activity, "Enter an existing name or create a new profile. You can also sign in with Quick Connect.", 24, Cinema.MUTED),
             LinearLayout.LayoutParams(p(980), -2).apply { topMargin = p(12) })
         val field = Cinema.text(activity, typed, 48, Cinema.CREAM, weight = 300).apply { maxLines = 1 }
         column.addView(field, LinearLayout.LayoutParams(p(980), -2).apply { topMargin = p(30) })
@@ -386,7 +403,7 @@ class WhoScreen(
                     activity.runOnUiThread {
                         if (closed) return@runOnUiThread
                         val person = CinemaAccount(match.id, match.name)
-                        if (match.hasPassword) quickConnect(person) else join(person)
+                        if (match.hasPassword) signIn(person) else join(person)
                     }
                     return@Thread
                 }
