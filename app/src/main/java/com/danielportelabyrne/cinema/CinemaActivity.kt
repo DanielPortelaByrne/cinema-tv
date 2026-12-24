@@ -106,18 +106,26 @@ class CinemaActivity : AppCompatActivity() {
             val launcher = com.danielportelabyrne.cinema.data.account.LauncherProfile.current(this)
             val asked = intent?.getStringExtra(EXTRA_PERSON)?.let { id -> accounts.all().firstOrNull { it.userId == id } }
             val available = jf.serverPeople()
-            val matched = launcher?.let { accounts.forLauncher(it) }
+            sharedCards = available
+            val hidden = available.filter { it.hidden }.map { it.id }.toSet()
+            for (person in accounts.all()) {
+                val card = available.find { it.id == person.userId } ?: continue
+                val updated = person.copy(name = card.displayName,
+                    avatar = if (card.avatar == null) person.avatar else card.avatar?.ifBlank { null })
+                if (updated != person) accounts.upsert(updated, null)
+            }
+            val matched = launcher?.let { accounts.forLauncher(it) }?.takeUnless { it.userId in hidden }
             val resuming = intent?.action == ContinueWatchingContract.actionResume(packageName)
             android.util.Log.w("Accounts", "launch: ${accounts.all().size} people, launcher=${launcher?.name}, matched=${matched?.name}, asked=${asked?.name}, resuming=$resuming")
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                val all = accounts.all()
+                val all = accounts.all().filterNot { it.userId in hidden }
                 val direct = when {
                     intent?.getBooleanExtra(EXTRA_ASK, false) == true -> null
-                    asked != null -> asked
+                    asked != null && asked.userId !in hidden -> all.find { it.userId == asked.userId }
                     matched != null -> matched
-                    resuming -> accounts.active()
-                    launcher == null && all.size == 1 && available.all { it.id == all.first().userId } -> all.first()
+                    resuming -> accounts.active()?.takeUnless { it.userId in hidden }
+                    launcher == null && all.size == 1 && available.all { it.hidden || it.id == all.first().userId } -> all.first()
                     else -> null
                 }
                 if (direct != null) { launcher?.takeIf { asked == null }?.let { accounts.link(direct.userId, it) }; become(accounts, jf, direct, go); return@runOnUiThread }
@@ -167,6 +175,8 @@ class CinemaActivity : AppCompatActivity() {
     }
 
     /** Signs Jellyfin in as [person], takes their saved copy from the server, then opens Cinema as them. */
+    private var sharedCards: List<JellyfinClient.ServerPerson> = emptyList()
+
     private fun become(accounts: com.danielportelabyrne.cinema.data.account.AccountStore, jf: JellyfinClient,
                        person: com.danielportelabyrne.cinema.data.account.CinemaAccount, go: () -> Unit) {
         // No greeting and no blank screen in between: "Who's watching?" stays as it is, ignoring keys, while Cinema is
@@ -194,7 +204,10 @@ class CinemaActivity : AppCompatActivity() {
             // Their saved lists may be filed under an earlier address of the server: bring them to where it is now.
             jf.adoptListsFromOtherAddresses()
             // The character picked on another TV comes with the person's saved things.
-            AndroidPlatform.personalPrefs(this, "cinema_personal").getString("avatar", null)?.let { a ->
+            val personal = AndroidPlatform.personalPrefs(this, "cinema_personal")
+            val sharedAvatar = sharedCards.find { it.id == person.userId }?.avatar
+            if (sharedAvatar != null) personal.edit().putString("avatar", sharedAvatar).apply()
+            personal.getString("avatar", null)?.let { a ->
                 val picked = a.ifBlank { null }
                 if (picked != person.avatar) accounts.setAvatar(person.userId, picked)
             }
@@ -298,7 +311,10 @@ class CinemaActivity : AppCompatActivity() {
             onSwitchPerson = { switchPerson() },
             personAvatar = { com.danielportelabyrne.cinema.data.account.AccountStore(platform).active()?.avatar },
             onAvatar = { id -> val store = com.danielportelabyrne.cinema.data.account.AccountStore(platform)
-                store.active()?.let { store.setAvatar(it.userId, id) }
+                store.active()?.let { person ->
+                    store.setAvatar(person.userId, id)
+                    Thread { jellyfin.updateCard(person.userId, "avatar", id.orEmpty()) }.start()
+                }
                 // Kept with the person's own things too, so their other TVs show the same character.
                 AndroidPlatform.personalPrefs(this, "cinema_personal").edit().putString("avatar", id ?: "").apply() },
             pageLayouts = { settings.pageLayouts },

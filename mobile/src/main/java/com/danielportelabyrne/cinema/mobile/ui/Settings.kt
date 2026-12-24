@@ -331,17 +331,17 @@ private fun Save(onClick: () -> Unit) { Gap(8.dp); PrimaryButton("Save", Icons.F
 @Composable
 private fun ProfilePicker(model: Model) {
     val activity = androidx.compose.ui.platform.LocalContext.current as android.app.Activity
-    var names by remember { mutableStateOf(emptyList<String>()) }
+    var names by remember { mutableStateOf(emptyList<com.danielportelabyrne.cinema.data.jellyfin.JellyfinClient.ServerPerson>()) }
     var user by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        model.bg({ model.client.serverPeople().filter { it.id != model.client.currentUserId }.map { it.name } }) {
+        model.bg({ model.client.serverPeople().filter { !it.hidden && it.id != model.client.currentUserId } }) {
             names = it.orEmpty()
         }
     }
-    names.forEach { name ->
-        TextButton(onClick = { user = name; password = "" }) { Text(name, color = Palette.butter) }
+    names.forEach { person ->
+        TextButton(onClick = { user = person.name; password = "" }) { Text(person.displayName, color = Palette.butter) }
     }
     Field("Jellyfin username", user) { user = it }
     OutlinedTextField(password, { password = it }, label = { Text("Password if required") },
