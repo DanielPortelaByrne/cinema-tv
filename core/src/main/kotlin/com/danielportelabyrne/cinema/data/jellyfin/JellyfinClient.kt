@@ -222,6 +222,43 @@ class JellyfinClient(private val platform: Platform) {
         c.exchange { if (c.responseCode in 200..299) JSONObject(c.inputStream.bufferedReader().use { it.readText() }).optString("Name").ifBlank { null } else null }
     } catch (_: Exception) { null }
 
+    data class ServerPerson(
+        val id: String, val name: String, val hasPassword: Boolean,
+        var alias: String = "", var hidden: Boolean = false, var avatar: String? = null
+    ) {
+        val displayName get() = alias.ifBlank { name }
+    }
+
+    private fun cardPath(id: String) = "/DisplayPreferences/cinema-card?userId=${java.net.URLEncoder.encode(id, "UTF-8")}&client=cinema-card"
+
+    private fun readCard(id: String): JSONObject? =
+        api("GET", cardPath(id))?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+    @Synchronized
+    fun updateCard(id: String, key: String, value: String): Boolean {
+        val dto = readCard(id) ?: return false
+        val prefs = dto.optJSONObject("CustomPrefs") ?: JSONObject()
+        dto.put("CustomPrefs", prefs.put(key, value))
+        return api("POST", cardPath(id), dto.toString()) != null
+    }
+
+    fun serverPeople(): List<ServerPerson> {
+        val body = api("GET", "/Users") ?: return emptyList()
+        return runCatching {
+            val users = org.json.JSONArray(body)
+            (0 until users.length()).mapNotNull { index ->
+                val user = users.getJSONObject(index)
+                if (user.optJSONObject("Policy")?.optBoolean("IsDisabled") == true) return@mapNotNull null
+                ServerPerson(user.getString("Id"), user.getString("Name"), user.optBoolean("HasPassword", true)).also { person ->
+                    val card = readCard(person.id)?.optJSONObject("CustomPrefs") ?: return@also
+                    person.alias = card.optString("alias")
+                    person.hidden = card.optBoolean("hidden")
+                    if (card.has("avatar")) person.avatar = card.optString("avatar")
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
     /**
      * Makes a new Jellyfin user called [name], with no password, using this TV's sign-in (which must be an administrator).
      * Returns its session, or a short reason it could not be made.
